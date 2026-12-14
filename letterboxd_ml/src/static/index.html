@@ -924,7 +924,7 @@
           directors: r.directors || [],
           original_language: r.original_language || "",
           top_drivers: r.top_drivers || "",
-        }));
+        })).replace(/'/g, "%27");
 
         const wlBtn = kind === "watchlist"
           ? `<button class="icon-btn wl saved" title="In Watchlist" disabled>🔖</button>`
@@ -1158,7 +1158,7 @@
       document.getElementById("tmdb-results").innerHTML = items.map(it => {
         const payload = encodeURIComponent(JSON.stringify({
           kind: "tmdb", name: it.title, year: it.year, tmdb_id: it.tmdb_id, media_type: it.media_type, vote_average: it.vote_average
-        }));
+        })).replace(/'/g, "%27");
         const img = it.poster_url ? `<img src="${esc(it.poster_url)}" alt="" />` : `<img alt="" />`;
         return `<div class="tmdb-card">
           ${img}
