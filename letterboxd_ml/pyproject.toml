@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "letterboxd-ml"
+version = "0.1.0"
+description = "Personalized Letterboxd taste model, movie & TV series recommender"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pandas>=2.2",
+    "numpy>=1.26",
+    "pyarrow>=15.0",
+    "scikit-learn>=1.5",
+    "lightgbm>=4.3",
+    "scipy>=1.13",
+    "joblib>=1.4",
+    "sentence-transformers>=3.0",
+    "torch>=2.2",
+    "requests>=2.31",
+    "tenacity>=8.2",
+    "rapidfuzz>=3.6",
+    "python-dotenv>=1.0",
+    "matplotlib>=3.8",
+    "seaborn>=0.13",
+    "shap>=0.45",
+    "typer>=0.12",
+    "rich>=13.7",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.4",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

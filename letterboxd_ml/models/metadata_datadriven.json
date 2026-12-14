@@ -1,0 +1,33 @@
+{
+  "trained_at": "2026-12-13T18:41:59.634536+00:00",
+  "mode": "datadriven",
+  "winner_regressor": "R5_OOFBlend",
+  "winner_classifier": "C1_LogisticCalibrated",
+  "cv_reg": {
+    "rmse": 0.62988,
+    "mae": 0.49606,
+    "r2": 0.24605,
+    "spearman_rho": 0.46092,
+    "kendall_tau": 0.35441,
+    "ndcg_at_20": 0.88957
+  },
+  "cv_clf": {
+    "roc_auc": 0.77608,
+    "pr_auc": 0.42925,
+    "brier_score": 0.10235,
+    "precision_at_20": 0.7,
+    "recall_at_50": 0.1988
+  },
+  "obscure_backtest": {
+    "n_obscure": 311,
+    "fame_damping_enabled": true,
+    "winner_rho": 0.5183,
+    "damped_rho": 0.5219,
+    "damping_factor": 0.5,
+    "fame_beta": 0.04919,
+    "mean_log_votes": 7.9073,
+    "top20_share_ge_4": 0.8413,
+    "base_share_ge_4": 0.5691
+  },
+  "embedding_model": "BAAI/bge-small-en-v1.5"
+}

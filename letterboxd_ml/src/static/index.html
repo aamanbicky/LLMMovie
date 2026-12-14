@@ -1,0 +1,1952 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Letterboxd Taste ML & Recommender</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-2: #1f2630;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #f59e0b;
+      --accent-soft: rgba(245, 158, 11, 0.14);
+      --green: #10b981;
+      --blue: #3b82f6;
+      --red: #ef4444;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(13, 17, 23, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .brand h1 { margin: 0; font-size: 1.15rem; font-weight: 700; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+      font-size: 0.76rem; font-weight: 600; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+    }
+    .pill.accent { background: var(--accent-soft); border-color: rgba(245, 158, 11, 0.35); color: var(--accent); }
+    .pill.green { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.35); color: var(--green); }
+    .header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    button, .btn {
+      cursor: pointer; border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+      padding: 7px 12px; border-radius: 8px; font-size: 0.84rem; font-weight: 600;
+      transition: all 0.15s ease; text-decoration: none; display: inline-flex; align-items: center; gap: 5px;
+    }
+    button:hover, .btn:hover { border-color: var(--muted); background: #262e3b; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #0d1117; }
+    button.primary:hover { background: #fbbf24; }
+    button.primary.glow { box-shadow: 0 0 16px rgba(245, 158, 11, 0.55); }
+    button.success { background: var(--green); border-color: var(--green); color: #052e16; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    nav.tabs {
+      display: flex; gap: 6px; padding: 12px 24px 0; border-bottom: 1px solid var(--border);
+      overflow-x: auto; background: var(--surface);
+    }
+    .tab {
+      padding: 10px 16px; border: none; background: transparent; color: var(--muted);
+      border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; font-weight: 600; white-space: nowrap;
+    }
+    .tab.active { color: var(--accent); border-bottom-color: var(--accent); background: rgba(245, 158, 11, 0.06); }
+    main { max-width: 1420px; margin: 0 auto; padding: 22px 24px 60px; }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; align-items: center; }
+    input[type="text"], input[type="search"], select {
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      padding: 8px 12px; border-radius: 8px; font-size: 0.88rem; outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+    .search-grow { flex: 1; min-width: 210px; }
+    .seg-group {
+      display: inline-flex; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 9px; padding: 3px; gap: 3px; flex-wrap: wrap;
+    }
+    .seg-btn { border: none; background: transparent; color: var(--muted); padding: 6px 12px; border-radius: 6px; font-size: 0.83rem; }
+    .seg-btn.active { background: var(--accent); color: #0d1117; }
+    .seg-btn.gems.active { background: var(--purple); color: #fff; }
+    .seg-btn.tmdb.active { background: var(--blue); color: #fff; }
+    .slider-wrap {
+      display: inline-flex; align-items: center; gap: 8px; background: var(--surface);
+      border: 1px solid var(--border); padding: 6px 12px; border-radius: 8px; font-size: 0.82rem;
+    }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px; margin-bottom: 18px; }
+    .genre-bar {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; margin-bottom: 14px;
+    }
+    .genre-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .genre-chip {
+      padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+    }
+    .genre-chip.selected { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 18px; }
+    .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+    th, td { padding: 10px 11px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th {
+      background: var(--surface-2); color: var(--muted); font-size: 0.76rem;
+      text-transform: uppercase; letter-spacing: 0.04em; position: sticky; top: 0;
+    }
+    tr { transition: opacity 0.2s ease, transform 0.2s ease; }
+    tr.removing { opacity: 0; transform: translateX(16px); }
+    tr:hover td { background: rgba(255, 255, 255, 0.02); }
+    .score-badge {
+      display: inline-block; padding: 2px 8px; border-radius: 6px; font-weight: 700;
+      font-variant-numeric: tabular-nums; background: var(--accent-soft); color: var(--accent);
+    }
+    .elite-badge {
+      display: inline-block; padding: 2px 8px; border-radius: 6px; font-weight: 600;
+      font-variant-numeric: tabular-nums; background: rgba(16, 185, 129, 0.14); color: var(--green);
+    }
+    .tag {
+      display: inline-block; padding: 2px 7px; margin: 2px 3px 2px 0; border-radius: 5px;
+      font-size: 0.73rem; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+    }
+    .tag.app { background: rgba(168, 85, 247, 0.16); color: #d8b4fe; border-color: rgba(168, 85, 247, 0.4); }
+    .drivers { font-size: 0.78rem; color: #93c5fd; }
+    .action-group { display: inline-flex; gap: 5px; align-items: center; }
+    .icon-btn { padding: 5px 9px; font-size: 0.85rem; border-radius: 7px; min-width: 32px; justify-content: center; }
+    .icon-btn.reject:hover { border-color: var(--red); color: #fca5a5; background: rgba(239, 68, 68, 0.14); }
+    .icon-btn.wl:hover { border-color: var(--blue); color: #93c5fd; background: rgba(59, 130, 246, 0.14); }
+    .icon-btn.wl.saved { background: rgba(59, 130, 246, 0.22); border-color: var(--blue); color: #93c5fd; }
+    .icon-btn.like:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+    .rate-popover {
+      display: none; position: fixed; z-index: 90; background: var(--surface);
+      border: 1px solid var(--accent); border-radius: 12px; padding: 12px 14px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65); width: 320px;
+    }
+    .rate-popover.open { display: block; }
+    .meter-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin: 10px 0 8px; }
+    .meter-btn { padding: 6px 4px; font-size: 0.8rem; justify-content: center; font-variant-numeric: tabular-nums; }
+    .meter-btn:hover { background: var(--accent); color: #0d1117; border-color: var(--accent); }
+
+    .tmdb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; margin-top: 14px; }
+    .tmdb-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; gap: 12px; }
+    .tmdb-card img { width: 68px; height: 102px; object-fit: cover; border-radius: 6px; background: var(--bg); flex-shrink: 0; }
+    .plot-img { width: 100%; border-radius: 8px; border: 1px solid var(--border); background: #fff; }
+    .log-box {
+      background: #090c10; border: 1px solid var(--border); border-radius: 8px; padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem;
+      max-height: 220px; overflow-y: auto; color: #a5d6ff; white-space: pre-wrap;
+    }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 95; background: var(--surface-2);
+      border: 1px solid var(--accent); color: var(--text); padding: 12px 16px; border-radius: 10px;
+      font-size: 0.88rem; display: none; align-items: center; gap: 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+    }
+    .toast.show { display: flex; }
+    .muted { color: var(--muted); }
+    textarea {
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      padding: 8px 10px; border-radius: 8px; font-size: 0.84rem; font-family: inherit;
+      outline: none; resize: vertical; width: 100%;
+    }
+    textarea:focus { border-color: var(--accent); }
+    .probe-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 12px; }
+    .probe-card {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .cluster-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 12px; }
+    .cluster-card {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>🎬 Letterboxd Taste ML</h1>
+      <span id="hdr-model" class="pill accent">Loading...</span>
+      <span id="hdr-changes" class="pill">0 changes since last update</span>
+      <span id="hdr-retrain-badge" class="pill">Idle</span>
+    </div>
+    <div class="header-actions">
+      <div class="seg-group" title="Switch recommendations between the Standard 8-probe model and the Pure Data-Driven Taste Vectors add-on">
+        <button id="model-btn-standard" class="seg-btn active" onclick="setModelMode('standard')">Standard Model</button>
+        <button id="model-btn-datadriven" class="seg-btn gems" onclick="setModelMode('datadriven')">🧠 Data-Driven Add-On</button>
+      </div>
+      <button onclick="switchTab('add')">+ Search / Upload</button>
+      <button id="btn-retrain-top" class="primary" onclick="triggerRetrain(false)">↻ Retrain & Update ML</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="watchlist" onclick="switchTab('watchlist')">Watchlist (<span id="cnt-watchlist">0</span>)</button>
+    <button class="tab" data-tab="movies" onclick="switchTab('movies')">Movies (<span id="cnt-movies">0</span>)</button>
+    <button class="tab" data-tab="series" onclick="switchTab('series')">TV Series (<span id="cnt-series">0</span>)</button>
+    <button class="tab" data-tab="add" onclick="switchTab('add')">Add Data & Retrain</button>
+    <button class="tab" data-tab="tastelab" onclick="switchTab('tastelab')">🧠 Taste Lab & Probes</button>
+    <button class="tab" data-tab="diagnostics" onclick="switchTab('diagnostics')">Model & Diagnostics</button>
+    <button class="tab" data-tab="embeddings" onclick="switchTab('embeddings')">🌌 Embedding Space</button>
+  </nav>
+
+  <main>
+    <!-- WATCHLIST -->
+    <section id="panel-watchlist" class="panel active">
+      <div class="controls">
+        <input id="wl-search" class="search-grow" type="search" placeholder="Search watchlist by title, director, genre..." oninput="renderTable('watchlist')" />
+        <select id="wl-genre" onchange="renderTable('watchlist')"><option value="">All Genres</option></select>
+        <select id="wl-source" onchange="renderTable('watchlist')">
+          <option value="all">Source: All</option>
+          <option value="letterboxd">Letterboxd Export</option>
+          <option value="app">Added in App</option>
+        </select>
+        <select id="wl-sort" onchange="renderTable('watchlist')">
+          <option value="composite_score">Sort: Composite Score</option>
+          <option value="pred_rating">Sort: Predicted ★</option>
+          <option value="p_elite">Sort: P(Elite)</option>
+          <option value="imdb_rating">Sort: IMDb ★</option>
+          <option value="rt_tomatometer">Sort: Rotten Tomatoes %</option>
+          <option value="metacritic_score">Sort: Metacritic</option>
+          <option value="vote_average">Sort: TMDB ★</option>
+        </select>
+        <a class="btn" href="/api/watchlist/export.csv" download>⬇ Export App CSV</a>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th><th>Title</th><th>Year</th><th>Pred ★</th><th>P(Elite)</th><th>Ratings</th><th>Genres & Directors</th><th>Top Taste Drivers</th><th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-watchlist"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- MOVIES TAB -->
+    <section id="panel-movies" class="panel">
+      <div class="controls">
+        <div class="seg-group">
+          <button id="mv-mode-acclaimed" class="seg-btn active" onclick="setMode('movies','acclaimed')">Acclaimed (<span id="cnt-mv-acc">0</span>)</button>
+          <button id="mv-mode-gems" class="seg-btn gems" onclick="setMode('movies','gems')">💎 Hidden Gems (<span id="cnt-mv-gems">0</span>)</button>
+          <button id="mv-mode-tmdb" class="seg-btn tmdb" onclick="setMode('movies','tmdb')">🔍 TMDB Genre Search</button>
+        </div>
+        <div id="mv-votes-wrap" class="slider-wrap" style="display:none">
+          <span>Max votes: <strong id="mv-max-votes-val">2000</strong></span>
+          <input id="mv-max-votes" type="range" min="200" max="2000" step="100" value="2000" oninput="document.getElementById('mv-max-votes-val').textContent=this.value;renderTable('movies')" />
+        </div>
+        <input id="mv-search" class="search-grow" type="search" placeholder="Filter list by title, director, genre..." oninput="renderTable('movies')" />
+        <select id="mv-genre" onchange="renderTable('movies')"><option value="">All Genres</option></select>
+        <select id="mv-lang" onchange="renderTable('movies')"><option value="">All Languages</option></select>
+        <select id="mv-sort" onchange="renderTable('movies')">
+          <option value="composite_score">Sort: Taste Match</option>
+          <option value="pred_rating">Sort: Predicted ★</option>
+          <option value="p_elite">Sort: P(Elite)</option>
+          <option value="imdb_rating">Sort: IMDb ★</option>
+          <option value="rt_tomatometer">Sort: Rotten Tomatoes %</option>
+          <option value="metacritic_score">Sort: Metacritic</option>
+          <option value="vote_average">Sort: TMDB ★</option>
+        </select>
+      </div>
+
+      <div id="mv-tmdb-bar" class="genre-bar" style="display:none">
+        <div class="controls" style="margin-bottom:4px">
+          <strong style="font-size:0.9rem">Live TMDB Genre Search (filtered & ranked by your ML taste):</strong>
+          <select id="mv-disc-sort">
+            <option value="popularity.desc">TMDB Pool: Popular</option>
+            <option value="vote_average.desc">TMDB Pool: Top Rated</option>
+            <option value="primary_release_date.desc">TMDB Pool: Newest</option>
+          </select>
+          <select id="mv-disc-min-rating">
+            <option value="6.0">TMDB ≥ 6.0</option>
+            <option value="6.5">TMDB ≥ 6.5</option>
+            <option value="7.0" selected>TMDB ≥ 7.0</option>
+            <option value="7.5">TMDB ≥ 7.5</option>
+          </select>
+          <select id="mv-disc-max-votes">
+            <option value="">Any Votes</option>
+            <option value="2000">Hidden Gems (≤ 2,000 votes)</option>
+            <option value="1000">Deep Gems (≤ 1,000 votes)</option>
+          </select>
+          <button class="primary" onclick="discoverTMDB('movies', 1)">Search TMDB</button>
+          <button onclick="discoverTMDB('movies', Math.max(1, DISC_PAGE.movies - 1))">← Prev</button>
+          <span id="mv-disc-page" class="pill">Page 1</span>
+          <button onclick="discoverTMDB('movies', DISC_PAGE.movies + 1)">Next →</button>
+        </div>
+        <div id="mv-genre-chips" class="genre-chips"></div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead id="thead-movies"></thead>
+          <tbody id="tbody-movies"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TV SERIES TAB -->
+    <section id="panel-series" class="panel">
+      <div class="controls">
+        <div class="seg-group">
+          <button id="tv-mode-acclaimed" class="seg-btn active" onclick="setMode('series','acclaimed')">Acclaimed (<span id="cnt-tv-acc">0</span>)</button>
+          <button id="tv-mode-gems" class="seg-btn gems" onclick="setMode('series','gems')">💎 Hidden Gems (<span id="cnt-tv-gems">0</span>)</button>
+          <button id="tv-mode-tmdb" class="seg-btn tmdb" onclick="setMode('series','tmdb')">🔍 TMDB Genre Search</button>
+        </div>
+        <div id="tv-votes-wrap" class="slider-wrap" style="display:none">
+          <span>Max votes: <strong id="tv-max-votes-val">2000</strong></span>
+          <input id="tv-max-votes" type="range" min="200" max="2000" step="100" value="2000" oninput="document.getElementById('tv-max-votes-val').textContent=this.value;renderTable('series')" />
+        </div>
+        <input id="tv-search" class="search-grow" type="search" placeholder="Filter list by title, creator, genre..." oninput="renderTable('series')" />
+        <select id="tv-genre" onchange="renderTable('series')"><option value="">All Genres</option></select>
+        <select id="tv-lang" onchange="renderTable('series')"><option value="">All Languages</option></select>
+        <select id="tv-sort" onchange="renderTable('series')">
+          <option value="composite_score">Sort: Taste Match</option>
+          <option value="pred_rating">Sort: Predicted ★</option>
+          <option value="p_elite">Sort: P(Elite)</option>
+          <option value="imdb_rating">Sort: IMDb ★</option>
+          <option value="rt_tomatometer">Sort: Rotten Tomatoes %</option>
+          <option value="metacritic_score">Sort: Metacritic</option>
+          <option value="vote_average">Sort: TMDB ★</option>
+        </select>
+      </div>
+
+      <div id="tv-tmdb-bar" class="genre-bar" style="display:none">
+        <div class="controls" style="margin-bottom:4px">
+          <strong style="font-size:0.9rem">Live TMDB TV Genre Search (filtered & ranked by your ML taste):</strong>
+          <select id="tv-disc-sort">
+            <option value="popularity.desc">TMDB Pool: Popular</option>
+            <option value="vote_average.desc">TMDB Pool: Top Rated</option>
+            <option value="first_air_date.desc">TMDB Pool: Newest</option>
+          </select>
+          <select id="tv-disc-min-rating">
+            <option value="6.5">TMDB ≥ 6.5</option>
+            <option value="7.0" selected>TMDB ≥ 7.0</option>
+            <option value="7.5">TMDB ≥ 7.5</option>
+            <option value="8.0">TMDB ≥ 8.0</option>
+          </select>
+          <select id="tv-disc-max-votes">
+            <option value="">Any Votes</option>
+            <option value="2000">Hidden Gems (≤ 2,000 votes)</option>
+            <option value="1000">Deep Gems (≤ 1,000 votes)</option>
+          </select>
+          <button class="primary" onclick="discoverTMDB('series', 1)">Search TMDB</button>
+          <button onclick="discoverTMDB('series', Math.max(1, DISC_PAGE.series - 1))">← Prev</button>
+          <span id="tv-disc-page" class="pill">Page 1</span>
+          <button onclick="discoverTMDB('series', DISC_PAGE.series + 1)">Next →</button>
+        </div>
+        <div id="tv-genre-chips" class="genre-chips"></div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead id="thead-series"></thead>
+          <tbody id="tbody-series"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ADD DATA & RETRAIN -->
+    <section id="panel-add" class="panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2 style="margin-top:0">Search TMDB by Title & Rate or Watchlist</h2>
+          <p class="muted" style="font-size:0.86rem">Ratings go to <code>data/user_ratings.csv</code> and watchlist picks to <code>data/user_watchlist.csv</code>—kept separate from your Letterboxd export.</p>
+          <div class="controls">
+            <input id="tmdb-q" class="search-grow" type="search" placeholder="Search movie or TV show (e.g. Dune, Severance)..." onkeydown="if(event.key==='Enter') searchTMDB()" />
+            <select id="tmdb-type">
+              <option value="multi">Movies & TV</option>
+              <option value="movie">Movies Only</option>
+              <option value="tv">TV Only</option>
+            </select>
+            <button class="primary" onclick="searchTMDB()">Search</button>
+          </div>
+          <div id="tmdb-results" class="tmdb-grid"></div>
+        </div>
+
+        <div class="card">
+          <h2 style="margin-top:0">Upload New Letterboxd Export</h2>
+          <p class="muted" style="font-size:0.86rem">Upload a Letterboxd <code>.zip</code> export or an updated <code>ratings.csv</code> / <code>watched.csv</code> / <code>watchlist.csv</code>.</p>
+          <div class="controls">
+            <input id="upload-file" type="file" accept=".zip,.csv" />
+            <label style="font-size:0.84rem"><input id="upload-retrain" type="checkbox" checked /> Auto-retrain after upload</label>
+          </div>
+          <button class="primary" onclick="uploadExport()">Upload & Import</button>
+
+          <hr style="border:none;border-top:1px solid var(--border);margin:22px 0" />
+          <h3 style="margin-top:0">Retrain ML Pipeline</h3>
+          <div class="controls">
+            <select id="retrain-mode-select">
+              <option value="standard">Update: Standard Model</option>
+              <option value="datadriven">Update: Data-Driven Add-On</option>
+              <option value="both">Update: Both Models</option>
+            </select>
+            <label style="font-size:0.84rem"><input id="chk-refresh-pool" type="checkbox" /> Also refresh TMDB Acclaimed & Gems pools (slower)</label>
+          </div>
+          <button id="btn-retrain-panel" class="success" onclick="triggerRetrain(document.getElementById('chk-refresh-pool').checked, document.getElementById('retrain-mode-select').value)">↻ Run Incremental ML Update</button>
+          <div id="retrain-log" class="log-box" style="margin-top:12px">Idle. Rate, watchlist, or dismiss titles, then click Run Incremental ML Update.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0">Recently Added Ratings (Web UI)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Date</th><th>Title</th><th>Year</th><th>Rating</th><th>URI</th></tr></thead>
+            <tbody id="tbody-user-ratings"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TASTE LAB: PURE DATA-DRIVEN ADD-ON & EDITABLE 8 PROBES -->
+    <section id="panel-tastelab" class="panel">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px">
+          <div>
+            <h2 style="margin:0 0 6px 0">🧠 Pure Data-Driven Taste Vectors Add-On</h2>
+            <p class="muted" style="margin:0;font-size:0.86rem;max-width:780px">
+              Keeps your present Standard model untouched. When activated, this add-on trains a parallel model where the 8 hardcoded vibe prompts are replaced by vectors learned <strong>100% from your ratings</strong>: a <em>Love vs. Dislike</em> polarity axis plus <strong>6 k-means taste archetype clusters</strong> discovered from your 4.5★+ films.
+            </p>
+          </div>
+          <div class="action-group">
+            <span id="dd-status-pill" class="pill">Checking...</span>
+            <button id="btn-dd-activate" class="primary" onclick="activateDataDriven()">🧠 Activate / Retrain Data-Driven Add-On</button>
+            <button id="btn-dd-toggle-view" onclick="setModelMode(MODEL_MODE === 'datadriven' ? 'standard' : 'datadriven')">Switch View</button>
+          </div>
+        </div>
+        <div id="dd-log" class="log-box" style="margin-top:12px;display:none"></div>
+        <div id="dd-compare-box" style="margin-top:14px"></div>
+        <div id="dd-clusters-box" style="margin-top:14px"></div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:12px">
+          <div>
+            <h2 style="margin:0 0 6px 0">🎛️ Customize the 8 Aesthetic Vibe Probes (Standard Model)</h2>
+            <p class="muted" style="margin:0;font-size:0.86rem;max-width:780px">
+              Edit the display name and semantic prompt sent to <code>BAAI/bge-small-en-v1.5</code> for each of the 8 probe slots, then save and retrain the Standard model to score every movie along your custom axes.
+            </p>
+          </div>
+          <div class="action-group">
+            <button onclick="resetProbes()">↺ Reset to Defaults</button>
+            <button onclick="saveProbes(false)">💾 Save Probes</button>
+            <button id="btn-save-retrain-probes" class="success" onclick="saveProbes(true)">💾 Save & Retrain Standard Model</button>
+          </div>
+        </div>
+        <div id="probes-editor" class="probe-grid"></div>
+      </div>
+    </section>
+
+    <!-- DIAGNOSTICS -->
+    <section id="panel-diagnostics" class="panel">
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin-top:0">Regression Models (5-Fold CV & 2026 Holdout)</h3>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Model</th><th>CV RMSE</th><th>CV ρ</th><th>NDCG@20</th><th>2026 RMSE</th><th>2026 ρ</th></tr></thead>
+              <tbody id="tbody-reg-models"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">Elite Classifiers, Taste Drivers & Obscure Backtest</h3>
+          <div class="table-wrap" style="margin-bottom:14px">
+            <table>
+              <thead><tr><th>Model</th><th>ROC-AUC</th><th>PR-AUC</th><th>P@20</th><th>2026 AUC</th></tr></thead>
+              <tbody id="tbody-clf-models"></tbody>
+            </table>
+          </div>
+          <div id="obscure-backtest-box" style="font-size:0.85rem;margin-bottom:10px"></div>
+          <div id="drivers-summary" style="font-size:0.85rem"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card"><img class="plot-img" src="/plots/01_pred_vs_actual.png" alt="Predicted vs Actual" /></div>
+        <div class="card"><img class="plot-img" src="/plots/02_residuals_by_rating.png" alt="Residuals by Rating" /></div>
+        <div class="card"><img class="plot-img" src="/plots/03_calibration_curve.png" alt="Calibration Curve" /></div>
+        <div class="card"><img class="plot-img" src="/plots/04_feature_importance.png" alt="Feature Importance" /></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0">Error Audit (Largest Over/Under Predictions)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Type</th><th>Title</th><th>Year</th><th>Actual</th><th>Predicted</th><th>Residual</th><th>Lang</th></tr></thead>
+            <tbody id="tbody-error-audit"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- EMBEDDING SPACE -->
+    <section id="panel-embeddings" class="panel">
+      <div class="card" style="padding:14px 16px;margin-bottom:14px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+          <div>
+            <h2 style="margin:0;font-size:1.05rem">🌌 BAAI/bge-small-en-v1.5 Embedding Space (384-D → 2D)</h2>
+            <p class="muted" style="margin:2px 0 0;font-size:0.82rem">
+              Explore where movies sit in the frozen semantic embedding space. Click any dot to inspect its <strong>exact 384-D cosine neighbors</strong>, or run a semantic concept search.
+            </p>
+          </div>
+          <span id="emb-status-pill" class="pill">Ready</span>
+        </div>
+        <div class="controls" style="margin-bottom:8px">
+          <select id="emb-dataset" onchange="loadEmbeddingMap()">
+            <option value="ratings">Dataset: My Rated Movies</option>
+            <option value="watchlist">Dataset: Watchlist</option>
+            <option value="movies">Dataset: Movie Candidates</option>
+            <option value="movie_gems">Dataset: Movie Hidden Gems</option>
+            <option value="tv">Dataset: TV Show Candidates</option>
+            <option value="tv_gems">Dataset: TV Hidden Gems</option>
+            <option value="all">Dataset: All Movies & Shows Combined</option>
+          </select>
+          <select id="emb-space" onchange="loadEmbeddingMap()">
+            <option value="plot">Space: Plot & Metadata (384D)</option>
+            <option value="reception">Space: Critic Reception (384D)</option>
+          </select>
+          <select id="emb-method" onchange="loadEmbeddingMap()">
+            <option value="pca">Projection: PCA (Fast Linear)</option>
+            <option value="tsne">Projection: t-SNE (Local Clusters)</option>
+          </select>
+          <select id="emb-color" onchange="drawEmbeddingCanvas()">
+            <option value="rating">Color by: Your Rating ★</option>
+            <option value="source">Color by: Source (Rated / Watchlist / Candidate)</option>
+            <option value="genre">Color by: Primary Genre</option>
+            <option value="decade">Color by: Release Decade</option>
+          </select>
+          <button onclick="resetEmbeddingView()">⟲ Reset Zoom</button>
+        </div>
+        <div class="controls" style="margin-bottom:0">
+          <input id="emb-title-search" class="search-grow" type="search" placeholder="Filter / find movie by title, director, or genre..." oninput="onEmbeddingTitleSearch()" />
+          <input id="emb-semantic-query" class="search-grow" type="text" placeholder="Semantic concept search (e.g. 'surreal dreamlike mystery', 'slow burn heist')..." onkeydown="if(event.key==='Enter') runSemanticSearch()" />
+          <button class="primary" onclick="runSemanticSearch()">🔍 Concept Search</button>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:minmax(0, 1.65fr) minmax(300px, 1fr);gap:16px;align-items:start">
+        <div class="card" style="padding:10px;position:relative;margin-bottom:0">
+          <canvas id="emb-canvas" style="width:100%;height:600px;display:block;border-radius:8px;background:#090d12;cursor:grab"></canvas>
+          <div id="emb-legend" style="display:flex;flex-wrap:wrap;gap:10px;padding:8px 4px 2px;font-size:0.78rem;color:var(--muted)"></div>
+          <div id="emb-tooltip" style="display:none;position:fixed;z-index:60;pointer-events:none;background:rgba(22,27,34,0.96);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:0.8rem;max-width:280px;box-shadow:0 8px 24px rgba(0,0,0,0.45)"></div>
+        </div>
+
+        <div class="card" style="padding:14px;max-height:660px;overflow-y:auto;margin-bottom:0" id="emb-inspector">
+          <div class="muted" style="font-size:0.86rem">
+            <strong>How to explore:</strong>
+            <ul style="padding-left:18px;margin:8px 0 0;line-height:1.6">
+              <li><strong>Drag</strong> to pan, <strong>scroll</strong> to zoom.</li>
+              <li><strong>Click any movie dot</strong> to see its exact 384-D cosine nearest neighbors and draw connection lines.</li>
+              <li><strong>Title search</strong> highlights matching films and lists them here.</li>
+              <li><strong>Concept search</strong> encodes your phrase with <code>BAAI/bge-small-en-v1.5</code> to find matching films in the space.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ANCHORED POPUP RATE METER -->
+  <div id="rate-popover" class="rate-popover">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <strong id="pop-title" style="font-size:0.9rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:250px">Rate</strong>
+      <button onclick="closePopover()" style="padding:2px 7px;font-size:0.75rem">✕</button>
+    </div>
+    <div class="meter-row" id="pop-meter"></div>
+    <label style="display:flex;align-items:center;gap:6px;font-size:0.8rem;color:var(--muted)">
+      <input id="pop-like" type="checkbox" /> ♥ Also mark as Liked (elite signal)
+    </label>
+  </div>
+
+  <div id="toast" class="toast">
+    <span id="toast-msg"></span>
+    <button id="toast-undo" style="display:none;padding:4px 10px;font-size:0.78rem" onclick="runUndo()">Undo</button>
+  </div>
+
+  <script>
+    const DATA = { watchlist: [], movies: [], series: [], movies_tmdb: [], series_tmdb: [], overview: null };
+    const MODE = { movies: "acclaimed", series: "acclaimed" };
+    const SELECTED_GENRES = { movies: new Set(), series: new Set() };
+    const DISC_PAGE = { movies: 1, series: 1 };
+    let MODEL_MODE = "standard";
+    let DATADRIVEN_READY = false;
+    let SWITCH_TO_DD_ON_DONE = false;
+    let PROBES_LIST = [];
+    let TMDB_GENRES = { movie: [], tv: [] };
+    let POP_CTX = null;
+    let UNDO_FN = null;
+    let TOAST_TIMER = null;
+    let POLL_TIMER = null;
+
+    function showToast(msg, undoFn = null) {
+      const el = document.getElementById("toast");
+      document.getElementById("toast-msg").textContent = msg;
+      const undoBtn = document.getElementById("toast-undo");
+      UNDO_FN = undoFn;
+      undoBtn.style.display = undoFn ? "inline-flex" : "none";
+      el.classList.add("show");
+      if (TOAST_TIMER) clearTimeout(TOAST_TIMER);
+      TOAST_TIMER = setTimeout(() => { el.classList.remove("show"); UNDO_FN = null; }, 8000);
+    }
+
+    async function runUndo() {
+      if (!UNDO_FN) return;
+      const fn = UNDO_FN;
+      UNDO_FN = null;
+      document.getElementById("toast").classList.remove("show");
+      await fn();
+    }
+
+    function switchTab(name) {
+      closePopover();
+      document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+      document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === `panel-${name}`));
+      if (name === "embeddings" && !EMB_STATE.loaded) {
+        loadEmbeddingMap();
+      }
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+
+    function updatePendingBadge(n) {
+      const el = document.getElementById("hdr-changes");
+      const btn = document.getElementById("btn-retrain-top");
+      el.textContent = `${n} change${n === 1 ? "" : "s"} since last update`;
+      el.className = `pill ${n > 0 ? "accent" : ""}`;
+      btn.classList.toggle("glow", n > 0);
+    }
+
+    async function initTMDBGenres() {
+      TMDB_GENRES = await fetch("/api/tmdb/genres").then(r => r.json());
+      renderGenreChips("movies");
+      renderGenreChips("series");
+    }
+
+    function renderGenreChips(kind) {
+      const prefix = kind === "movies" ? "mv" : "tv";
+      const mtype = kind === "movies" ? "movie" : "tv";
+      const list = TMDB_GENRES[mtype] || [];
+      document.getElementById(`${prefix}-genre-chips`).innerHTML = list.map(g => {
+        const active = SELECTED_GENRES[kind].has(g.id) ? "selected" : "";
+        return `<button type="button" class="genre-chip ${active}" onclick="toggleGenreChip('${kind}', this, ${g.id})">${esc(g.name)}</button>`;
+      }).join("");
+    }
+
+    function toggleGenreChip(kind, btn, gid) {
+      if (SELECTED_GENRES[kind].has(gid)) {
+        SELECTED_GENRES[kind].delete(gid);
+        btn.classList.remove("selected");
+      } else {
+        SELECTED_GENRES[kind].add(gid);
+        btn.classList.add("selected");
+      }
+    }
+
+    function updateModelModeUI() {
+      const btnStd = document.getElementById("model-btn-standard");
+      const btnDd = document.getElementById("model-btn-datadriven");
+      btnStd.classList.toggle("active", MODEL_MODE === "standard");
+      btnDd.classList.toggle("active", MODEL_MODE === "datadriven");
+      btnDd.textContent = DATADRIVEN_READY
+        ? (MODEL_MODE === "datadriven" ? "🧠 Data-Driven (Active)" : "🧠 Data-Driven Add-On")
+        : "🧠 Data-Driven (Setup)";
+      const toggleBtn = document.getElementById("btn-dd-toggle-view");
+      if (toggleBtn) {
+        toggleBtn.disabled = !DATADRIVEN_READY;
+        toggleBtn.textContent = MODEL_MODE === "datadriven"
+          ? "← Switch View to Standard"
+          : "→ View Data-Driven Recommendations";
+      }
+    }
+
+    async function setModelMode(nextMode) {
+      if (nextMode === "datadriven" && !DATADRIVEN_READY) {
+        switchTab("tastelab");
+        showToast("Data-Driven Add-On isn't trained yet — click 'Activate / Retrain Data-Driven Add-On'!");
+        return;
+      }
+      MODEL_MODE = nextMode;
+      updateModelModeUI();
+      DATA.movies_tmdb = [];
+      DATA.series_tmdb = [];
+      await loadAll();
+      if (MODE.movies === "tmdb") await discoverTMDB("movies", DISC_PAGE.movies || 1);
+      if (MODE.series === "tmdb") await discoverTMDB("series", DISC_PAGE.series || 1);
+      showToast(
+        nextMode === "datadriven"
+          ? "Switched to Pure Data-Driven Add-On recommendations!"
+          : "Switched back to Standard 8-probe recommendations."
+      );
+    }
+
+    async function loadOverviewOnly() {
+      const [ov, ea] = await Promise.all([
+        fetch(`/api/overview?model_mode=${MODEL_MODE}`).then(r => r.json()),
+        fetch(`/api/error-audit?model_mode=${MODEL_MODE}`).then(r => r.json()),
+      ]);
+      DATA.overview = ov;
+      DATADRIVEN_READY = !!ov.datadriven_ready;
+      updateModelModeUI();
+      const c = ov.counts || {};
+      document.getElementById("cnt-watchlist").textContent = c.watchlist ?? DATA.watchlist.length;
+      document.getElementById("cnt-mv-acc").textContent = c.movies ?? 0;
+      document.getElementById("cnt-mv-gems").textContent = c.movie_gems ?? 0;
+      document.getElementById("cnt-tv-acc").textContent = c.series ?? 0;
+      document.getElementById("cnt-tv-gems").textContent = c.series_gems ?? 0;
+      updatePendingBadge(ov.pending_changes || 0);
+      renderOverview(ov, ea);
+      updateRetrainUI(ov.retrain_status);
+    }
+
+    async function loadAll() {
+      const mvMode = MODE.movies === "tmdb" ? "acclaimed" : MODE.movies;
+      const tvMode = MODE.series === "tmdb" ? "acclaimed" : MODE.series;
+      const [ov, wl, mv, tv, ea] = await Promise.all([
+        fetch(`/api/overview?model_mode=${MODEL_MODE}`).then(r => r.json()),
+        fetch(`/api/watchlist?model_mode=${MODEL_MODE}`).then(r => r.json()),
+        fetch(`/api/movies?mode=${mvMode}&model_mode=${MODEL_MODE}`).then(r => r.json()),
+        fetch(`/api/series?mode=${tvMode}&model_mode=${MODEL_MODE}`).then(r => r.json()),
+        fetch(`/api/error-audit?model_mode=${MODEL_MODE}`).then(r => r.json()),
+      ]);
+      DATA.overview = ov;
+      DATADRIVEN_READY = !!ov.datadriven_ready;
+      updateModelModeUI();
+      DATA.watchlist = wl;
+      if (MODE.movies !== "tmdb") DATA.movies = mv;
+      if (MODE.series !== "tmdb") DATA.series = tv;
+
+      const c = ov.counts || {};
+      document.getElementById("cnt-watchlist").textContent = wl.length;
+      document.getElementById("cnt-movies").textContent =
+        MODE.movies === "tmdb" ? DATA.movies_tmdb.length : (MODE.movies === "gems" ? (c.movie_gems ?? mv.length) : (c.movies ?? mv.length));
+      document.getElementById("cnt-series").textContent =
+        MODE.series === "tmdb" ? DATA.series_tmdb.length : (MODE.series === "gems" ? (c.series_gems ?? tv.length) : (c.series ?? tv.length));
+      document.getElementById("cnt-mv-acc").textContent = c.movies ?? 0;
+      document.getElementById("cnt-mv-gems").textContent = c.movie_gems ?? 0;
+      document.getElementById("cnt-tv-acc").textContent = c.series ?? 0;
+      document.getElementById("cnt-tv-gems").textContent = c.series_gems ?? 0;
+
+      const comp = ov.comparison || {};
+      const rWin = (comp.regression_models || []).find(m => m.name === comp.winner_regressor);
+      const rmseTxt = rWin ? `CV RMSE ${rWin.cv.rmse.toFixed(3)}` : "";
+      const modeTag = MODEL_MODE === "datadriven" ? "🧠 Data-Driven" : "Standard";
+      document.getElementById("hdr-model").textContent =
+        `${modeTag} • ${comp.n_samples || 0} rated • ${comp.winner_regressor || "N/A"} • ${rmseTxt}`;
+      updatePendingBadge(ov.pending_changes || 0);
+
+      populateLangFilter("mv-lang", getActiveRows("movies"));
+      populateLangFilter("tv-lang", getActiveRows("series"));
+      populateGenreFilter("wl-genre", wl);
+      populateGenreFilter("mv-genre", getActiveRows("movies"));
+      populateGenreFilter("tv-genre", getActiveRows("series"));
+
+      renderTable("watchlist");
+      renderTable("movies");
+      renderTable("series");
+      renderOverview(ov, ea);
+      updateRetrainUI(ov.retrain_status);
+    }
+
+    function getActiveRows(kind) {
+      if (kind === "watchlist") return DATA.watchlist;
+      return MODE[kind] === "tmdb" ? DATA[`${kind}_tmdb`] : DATA[kind];
+    }
+
+    async function setMode(kind, mode) {
+      MODE[kind] = mode;
+      const prefix = kind === "movies" ? "mv" : "tv";
+      document.getElementById(`${prefix}-mode-acclaimed`).classList.toggle("active", mode === "acclaimed");
+      document.getElementById(`${prefix}-mode-gems`).classList.toggle("active", mode === "gems");
+      document.getElementById(`${prefix}-mode-tmdb`).classList.toggle("active", mode === "tmdb");
+      document.getElementById(`${prefix}-votes-wrap`).style.display = mode === "gems" ? "inline-flex" : "none";
+      document.getElementById(`${prefix}-tmdb-bar`).style.display = mode === "tmdb" ? "block" : "none";
+
+      if (mode === "tmdb") {
+        if (!DATA[`${kind}_tmdb`].length) {
+          await discoverTMDB(kind, 1);
+        } else {
+          document.getElementById(`cnt-${kind}`).textContent = DATA[`${kind}_tmdb`].length;
+          populateLangFilter(`${prefix}-lang`, DATA[`${kind}_tmdb`]);
+          populateGenreFilter(`${prefix}-genre`, DATA[`${kind}_tmdb`]);
+          renderTable(kind);
+        }
+        return;
+      }
+
+      const rows = await fetch(`/api/${kind}?mode=${mode}&model_mode=${MODEL_MODE}`).then(r => r.json());
+      DATA[kind] = rows;
+      document.getElementById(`cnt-${kind}`).textContent = rows.length;
+      populateLangFilter(`${prefix}-lang`, rows);
+      populateGenreFilter(`${prefix}-genre`, rows);
+      renderTable(kind);
+    }
+
+    async function discoverTMDB(kind, page = 1) {
+      DISC_PAGE[kind] = page;
+      const prefix = kind === "movies" ? "mv" : "tv";
+      const mtype = kind === "movies" ? "movie" : "tv";
+      const sortBy = document.getElementById(`${prefix}-disc-sort`).value;
+      const minRating = document.getElementById(`${prefix}-disc-min-rating`).value;
+      const maxVotes = document.getElementById(`${prefix}-disc-max-votes`).value;
+      const genres = [...SELECTED_GENRES[kind]].join(",");
+
+      document.getElementById(`tbody-${kind}`).innerHTML =
+        `<tr><td colspan="11" class="muted" style="padding:20px;text-align:center">Searching TMDB & scoring with your ML taste model...</td></tr>`;
+
+      let url = `/api/tmdb/discover?media_type=${mtype}&genres=${encodeURIComponent(genres)}&sort_by=${encodeURIComponent(sortBy)}&min_rating=${minRating}&page=${page}&model_mode=${MODEL_MODE}`;
+      if (maxVotes) url += `&max_votes=${maxVotes}`;
+
+      const items = await fetch(url).then(r => r.json());
+      DATA[`${kind}_tmdb`] = items.map(it => ({
+        ...it,
+        tmdb_title: it.title,
+        release_year: it.year,
+      }));
+      document.getElementById(`${prefix}-disc-page`).textContent = `Page ${page} (${items.length} unseen)`;
+      document.getElementById(`cnt-${kind}`).textContent = items.length;
+      populateLangFilter(`${prefix}-lang`, DATA[`${kind}_tmdb`]);
+      populateGenreFilter(`${prefix}-genre`, DATA[`${kind}_tmdb`]);
+      renderTable(kind);
+    }
+
+    function populateGenreFilter(selectId, rows) {
+      const sel = document.getElementById(selectId);
+      const current = sel.value;
+      const genres = [...new Set(rows.flatMap(r => r.genres || []).filter(Boolean))].sort();
+      sel.innerHTML = `<option value="">All Genres</option>` +
+        genres.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
+      if (genres.includes(current)) sel.value = current;
+    }
+
+    function populateLangFilter(selectId, rows) {
+      const sel = document.getElementById(selectId);
+      const current = sel.value;
+      const langs = [...new Set(rows.map(r => r.original_language).filter(Boolean))].sort();
+      sel.innerHTML = `<option value="">All Languages</option>` +
+        langs.map(l => `<option value="${esc(l)}">${esc(l.toUpperCase())}</option>`).join("");
+      if (langs.includes(current)) sel.value = current;
+    }
+
+    function renderTable(kind) {
+      const prefix = kind === "watchlist" ? "wl" : (kind === "movies" ? "mv" : "tv");
+      const q = document.getElementById(`${prefix}-search`).value.trim().toLowerCase();
+      const sortKey = document.getElementById(`${prefix}-sort`).value;
+      const lang = kind === "watchlist" ? "" : document.getElementById(`${prefix}-lang`).value;
+      const genre = document.getElementById(`${prefix}-genre`).value;
+      const sourceFilter = kind === "watchlist" ? document.getElementById("wl-source").value : "all";
+      const isGems = kind !== "watchlist" && MODE[kind] === "gems";
+      const isTmdbMode = kind !== "watchlist" && MODE[kind] === "tmdb";
+      const showVotes = isGems || isTmdbMode;
+      const maxVotes = isGems ? Number(document.getElementById(`${prefix}-max-votes`).value) : Infinity;
+
+      const showTvPctl = kind === "series" && (DATA.overview?.comparison?.n_tv_train ?? 0) < 100;
+      if (kind !== "watchlist") {
+        const label = kind === "movies" ? "Title" : "Series";
+        const creator = kind === "movies" ? "Directors" : "Creators";
+        const scoreHdr = showTvPctl ? "TV Pctl" : "Pred ★";
+        document.getElementById(`thead-${kind}`).innerHTML = `<tr>
+          <th>#</th><th>${label}</th><th>Year</th><th>Lang</th><th>${scoreHdr}</th><th>P(Elite)</th><th>Ratings</th>
+          ${showVotes ? "<th>Votes</th>" : ""}
+          <th>Genres & ${creator}</th>
+          <th>${showVotes ? "Because you loved…" : "Top Taste Drivers"}</th>
+          <th>Actions</th>
+        </tr>`;
+      }
+
+      const effectiveSort = (isGems && sortKey === "composite_score") ? "gem_score" : sortKey;
+
+      let rows = getActiveRows(kind).filter(r => {
+        if (lang && r.original_language !== lang) return false;
+        if (genre && !(r.genres || []).includes(genre)) return false;
+        if (sourceFilter !== "all" && (r.source || "letterboxd") !== sourceFilter) return false;
+        if (isGems && (r.vote_count ?? 0) > maxVotes) return false;
+        if (!q) return true;
+        const title = (r.Name || r.tmdb_title || "").toLowerCase();
+        const dirs = (r.directors || []).join(" ").toLowerCase();
+        const genresStr = (r.genres || []).join(" ").toLowerCase();
+        return title.includes(q) || dirs.includes(q) || genresStr.includes(q);
+      });
+
+      rows = [...rows].sort((a, b) => (b[effectiveSort] ?? -999) - (a[effectiveSort] ?? -999));
+
+      const tbody = document.getElementById(`tbody-${kind}`);
+      tbody.innerHTML = rows.slice(0, 200).map((r, i) => {
+        const title = r.Name || r.tmdb_title || "";
+        const year = r.Year || r.release_year || "";
+        const mtype = r.media_type || (kind === "series" ? "tv" : "movie");
+        const genresHtml = (r.genres || []).slice(0, 3).map(g => `<span class="tag">${esc(g)}</span>`).join("");
+        const srcBadge = (kind === "watchlist" && r.source === "app") ? `<span class="tag app">Added in app</span>` : "";
+        const dirsHtml = (r.directors || []).slice(0, 2).join(", ");
+        const langCol = kind === "watchlist" ? "" : `<td><span class="tag">${esc((r.original_language || "").toUpperCase())}</span></td>`;
+        const votesCol = showVotes ? `<td class="muted">${r.vote_count ? Number(r.vote_count).toLocaleString() : "-"}</td>` : "";
+        const reasonText = showVotes ? (r.because_you_loved || r.top_drivers || "") : (r.top_drivers || "");
+        const predStr = (showTvPctl && r.tv_percentile != null)
+          ? `${Number(r.tv_percentile).toFixed(0)}th pct`
+          : (r.pred_rating != null ? `${Number(r.pred_rating).toFixed(2)} ★` : "Pending");
+        const predTitle = (showTvPctl && r.tv_percentile != null)
+          ? `title="Within-TV percentile (star prediction shown once >=100 TV shows are rated)"`
+          : "";
+        const eliteStr = r.p_elite != null ? `${(Number(r.p_elite) * 100).toFixed(1)}%` : "-";
+
+        const payload = encodeURIComponent(JSON.stringify({
+          kind,
+          name: title,
+          year: year ? Number(year) : null,
+          tmdb_id: r.tmdb_id ? Number(r.tmdb_id) : null,
+          media_type: mtype,
+          letterboxd_uri: r["Letterboxd URI"] || null,
+          source: r.source || "letterboxd",
+          pred_rating: r.pred_rating ?? null,
+          p_elite: r.p_elite ?? null,
+          composite_score: r.composite_score ?? null,
+          vote_average: r.vote_average ?? null,
+          genres: r.genres || [],
+          directors: r.directors || [],
+          original_language: r.original_language || "",
+          top_drivers: r.top_drivers || "",
+        }));
+
+        const wlBtn = kind === "watchlist"
+          ? `<button class="icon-btn wl saved" title="In Watchlist" disabled>🔖</button>`
+          : `<button class="icon-btn wl" title="Add to Watchlist" onclick="addWatchlist(this, JSON.parse(decodeURIComponent('${payload}')))">🔖</button>`;
+
+        const ratingParts = [];
+        if (r.imdb_rating != null) ratingParts.push(`<span class="tag" title="IMDb">IMDb ${Number(r.imdb_rating).toFixed(1)}</span>`);
+        if (r.rt_tomatometer != null) ratingParts.push(`<span class="tag" title="Rotten Tomatoes">RT ${Math.round(Number(r.rt_tomatometer))}%</span>`);
+        if (r.metacritic_score != null) ratingParts.push(`<span class="tag" title="Metacritic">MC ${Math.round(Number(r.metacritic_score))}</span>`);
+        if (r.vote_average != null) ratingParts.push(`<span class="muted" style="font-size:0.75rem" title="TMDB">TMDB ${Number(r.vote_average).toFixed(1)}</span>`);
+        const ratingsHtml = ratingParts.length ? ratingParts.join(" ") : "-";
+
+        return `<tr>
+          <td class="muted">${i + 1}</td>
+          <td><strong>${esc(title)}</strong> ${srcBadge}</td>
+          <td>${esc(year)}</td>
+          ${langCol}
+          <td><span class="score-badge" ${predTitle}>${predStr}</span></td>
+          <td><span class="elite-badge">${eliteStr}</span></td>
+          <td style="min-width:130px">${ratingsHtml}</td>
+          ${votesCol}
+          <td>${genresHtml}<div class="muted" style="font-size:0.78rem">${esc(dirsHtml)}</div></td>
+          <td class="drivers">${esc(reasonText)}</td>
+          <td>
+            <div class="action-group">
+              <button class="icon-btn reject" title="${kind === 'watchlist' ? 'Remove / Hide' : 'Not Interested'}" onclick="dismissRow(this, JSON.parse(decodeURIComponent('${payload}')))">✕</button>
+              ${wlBtn}
+              <button class="icon-btn like" title="Rate ★" onclick="openPopover(this, JSON.parse(decodeURIComponent('${payload}')))">♥</button>
+            </div>
+          </td>
+        </tr>`;
+      }).join("") || `<tr><td colspan="11" class="muted" style="padding:18px;text-align:center">No titles match these filters.</td></tr>`;
+    }
+
+    function removeVisualItem(btn, kind, item) {
+      const tr = btn ? btn.closest("tr") : null;
+      if (tr) {
+        tr.classList.add("removing");
+        setTimeout(() => tr.remove(), 180);
+      }
+      const card = btn ? btn.closest(".tmdb-card") : null;
+      if (card) card.remove();
+
+      if (kind && kind !== "tmdb") {
+        const key = (kind !== "watchlist" && MODE[kind] === "tmdb") ? `${kind}_tmdb` : kind;
+        DATA[key] = DATA[key].filter(r => {
+          if (item.tmdb_id && r.tmdb_id) return Number(r.tmdb_id) !== Number(item.tmdb_id);
+          return (r.Name || r.tmdb_title) !== item.name;
+        });
+        document.getElementById(`cnt-${kind}`).textContent = DATA[key].length;
+      }
+    }
+
+    async function dismissRow(btn, item) {
+      if (!item.tmdb_id) return;
+      removeVisualItem(btn, item.kind, item);
+
+      if (item.kind === "watchlist" && item.source === "app") {
+        await fetch(`/api/watchlist/${item.media_type}/${item.tmdb_id}`, { method: "DELETE" });
+        await loadOverviewOnly();
+        showToast(`Removed "${item.name}" from watchlist`, async () => {
+          await fetch("/api/watchlist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(item) });
+          loadAll();
+        });
+        return;
+      }
+
+      const res = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tmdb_id: item.tmdb_id, media_type: item.media_type, action: "dismiss" }),
+      });
+      const data = await res.json();
+      updatePendingBadge(data.pending_changes || 0);
+      showToast(`Hidden "${item.name}"`, async () => {
+        await fetch("/api/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tmdb_id: item.tmdb_id, media_type: item.media_type, action: "undo_dismiss" }),
+        });
+        loadAll();
+      });
+    }
+
+    async function addWatchlist(btn, item) {
+      if (!item.tmdb_id) return;
+      removeVisualItem(btn, item.kind, item);
+      const res = await fetch("/api/watchlist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(item),
+      });
+      const data = await res.json();
+      updatePendingBadge(data.pending_changes || 0);
+      DATA.watchlist.unshift({ ...data.saved, source: "app" });
+      document.getElementById("cnt-watchlist").textContent = DATA.watchlist.length;
+      renderTable("watchlist");
+      showToast(`Added "${item.name}" to Watchlist`, async () => {
+        await fetch(`/api/watchlist/${item.media_type}/${item.tmdb_id}`, { method: "DELETE" });
+        loadAll();
+      });
+    }
+
+    function openPopover(btn, ctx) {
+      POP_CTX = { ...ctx, anchorBtn: btn };
+      document.getElementById("pop-title").textContent = ctx.name;
+      document.getElementById("pop-like").checked = false;
+      const vals = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0];
+      document.getElementById("pop-meter").innerHTML = vals.map(v =>
+        `<button type="button" class="meter-btn" onclick="submitQuickRate(${v})">${v}★</button>`
+      ).join("");
+
+      const pop = document.getElementById("rate-popover");
+      const rect = btn.getBoundingClientRect();
+      const left = Math.min(window.innerWidth - 335, Math.max(12, rect.right - 320));
+      const top = Math.min(window.innerHeight - 170, rect.bottom + 8);
+      pop.style.left = `${left}px`;
+      pop.style.top = `${top}px`;
+      pop.classList.add("open");
+    }
+
+    function closePopover() {
+      document.getElementById("rate-popover").classList.remove("open");
+      POP_CTX = null;
+    }
+
+    async function submitQuickRate(rating) {
+      if (!POP_CTX) return;
+      const ctx = POP_CTX;
+      const liked = document.getElementById("pop-like").checked || rating >= 4.5;
+      closePopover();
+      if (ctx.anchorBtn) {
+        removeVisualItem(ctx.anchorBtn, ctx.kind, ctx);
+      }
+      const res = await fetch("/api/rate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: ctx.name,
+          year: ctx.year,
+          rating,
+          liked,
+          tmdb_id: ctx.tmdb_id,
+          media_type: ctx.media_type,
+          letterboxd_uri: ctx.letterboxd_uri,
+          auto_retrain: false,
+        }),
+      });
+      if (!res.ok) {
+        showToast("Failed to save rating!");
+        return;
+      }
+      const data = await res.json();
+      updatePendingBadge(data.pending_changes || 0);
+      const uri = data.saved["Letterboxd URI"];
+      await loadOverviewOnly();
+      showToast(`Saved ${rating}★ for "${ctx.name}"!`, async () => {
+        await fetch("/api/rate", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ letterboxd_uri: uri }),
+        });
+        if ((ctx.kind === "movies" || ctx.kind === "series") && MODE[ctx.kind] === "tmdb") {
+          await discoverTMDB(ctx.kind, DISC_PAGE[ctx.kind]);
+        }
+        loadAll();
+      });
+    }
+
+    function renderOverview(ov, ea) {
+      const comp = ov.comparison || {};
+      const prefix = ov.plots_prefix || "";
+      const plotNames = ["01_pred_vs_actual.png", "02_residuals_by_rating.png", "03_calibration_curve.png", "04_feature_importance.png"];
+      document.querySelectorAll(".plot-img").forEach((img, idx) => {
+        if (plotNames[idx]) img.src = `/plots/${prefix}${plotNames[idx]}?t=${Date.now()}`;
+      });
+      document.getElementById("tbody-reg-models").innerHTML = (comp.regression_models || []).map(m => `
+        <tr>
+          <td><strong>${esc(m.name)}</strong></td>
+          <td>${m.cv.rmse.toFixed(4)}</td>
+          <td>${m.cv.spearman_rho.toFixed(4)}</td>
+          <td>${m.cv.ndcg_at_20.toFixed(4)}</td>
+          <td>${m.holdout_2026.rmse.toFixed(4)}</td>
+          <td>${m.holdout_2026.spearman_rho.toFixed(4)}</td>
+        </tr>
+      `).join("");
+
+      document.getElementById("tbody-clf-models").innerHTML = (comp.classification_models || []).map(c => `
+        <tr>
+          <td><strong>${esc(c.name)}</strong></td>
+          <td>${c.cv.roc_auc.toFixed(4)}</td>
+          <td>${c.cv.pr_auc.toFixed(4)}</td>
+          <td>${c.cv.precision_at_20.toFixed(2)}</td>
+          <td>${c.holdout_2026.roc_auc.toFixed(4)}</td>
+        </tr>
+      `).join("");
+
+      const bt = comp.obscure_backtest;
+      document.getElementById("obscure-backtest-box").innerHTML = bt
+        ? `<strong>Obscure-film backtest (&lt;1500 votes, n=${bt.n_obscure}):</strong> Top-20% ≥4★ = <strong>${(bt.top20_share_ge_4 * 100).toFixed(0)}%</strong> (base ${(bt.base_share_ge_4 * 100).toFixed(0)}%), fame damping ${bt.fame_damping_enabled ? `ON (α=${bt.damping_factor}, ρ=${bt.damped_rho})` : `OFF (ρ=${bt.winner_rho})`}`
+        : "";
+
+      const td = ov.taste_drivers || {};
+      const pos = (td.positive || []).slice(0, 6).map(d => `<span class="tag" style="color:#6ee7b7">${esc(d.feature)} (${d.importance > 0 ? "+" : ""}${d.importance.toFixed(3)})</span>`).join("");
+      const neg = (td.negative || []).slice(0, 6).map(d => `<span class="tag" style="color:#fca5a5">${esc(d.feature)} (${d.importance.toFixed(3)})</span>`).join("");
+      document.getElementById("drivers-summary").innerHTML = `<div><strong>Positive:</strong> ${pos}</div><div style="margin-top:6px"><strong>Negative:</strong> ${neg}</div>`;
+
+      document.getElementById("tbody-user-ratings").innerHTML = (ov.user_ratings || []).map(u => `
+        <tr><td>${esc(u.Date)}</td><td><strong>${esc(u.Name)}</strong></td><td>${esc(u.Year)}</td><td><span class="score-badge">${esc(u.Rating)} ★</span></td><td class="muted">${esc(u["Letterboxd URI"])}</td></tr>
+      `).join("") || `<tr><td colspan="5" class="muted">No ratings added from the web UI yet.</td></tr>`;
+
+      document.getElementById("tbody-error-audit").innerHTML = (ea || []).map(e => `
+        <tr>
+          <td><span class="tag">${esc(e.error_type)}</span></td>
+          <td><strong>${esc(e.Name)}</strong></td>
+          <td>${esc(e.Year)}</td>
+          <td>${Number(e.Rating).toFixed(1)}</td>
+          <td>${Number(e.pred_rating).toFixed(2)}</td>
+          <td>${Number(e.residual) > 0 ? "+" : ""}${Number(e.residual).toFixed(2)}</td>
+          <td>${esc(e.original_language)}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function searchTMDB() {
+      const q = document.getElementById("tmdb-q").value.trim();
+      const mediaType = document.getElementById("tmdb-type").value;
+      if (!q) return;
+      const res = await fetch(`/api/tmdb/search?q=${encodeURIComponent(q)}&media_type=${encodeURIComponent(mediaType)}`);
+      const items = await res.json();
+      document.getElementById("tmdb-results").innerHTML = items.map(it => {
+        const payload = encodeURIComponent(JSON.stringify({
+          kind: "tmdb", name: it.title, year: it.year, tmdb_id: it.tmdb_id, media_type: it.media_type, vote_average: it.vote_average
+        }));
+        const img = it.poster_url ? `<img src="${esc(it.poster_url)}" alt="" />` : `<img alt="" />`;
+        return `<div class="tmdb-card">
+          ${img}
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:700">${esc(it.title)}</div>
+            <div class="muted" style="font-size:0.78rem">${esc(it.media_type.toUpperCase())} • ${esc(it.year || "?")} • TMDB ${it.vote_average ? Number(it.vote_average).toFixed(1) : "-"}</div>
+            <div class="muted" style="font-size:0.76rem;margin:6px 0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical">${esc(it.overview)}</div>
+            <div class="action-group">
+              <button class="icon-btn wl" title="Add to Watchlist" onclick="addWatchlist(this, JSON.parse(decodeURIComponent('${payload}')))">🔖 Watchlist</button>
+              <button class="icon-btn like" title="Rate ★" onclick="openPopover(this, JSON.parse(decodeURIComponent('${payload}')))">♥ Rate</button>
+            </div>
+          </div>
+        </div>`;
+      }).join("") || `<p class="muted">No TMDB matches found.</p>`;
+    }
+
+    async function uploadExport() {
+      const fileInput = document.getElementById("upload-file");
+      if (!fileInput.files.length) {
+        showToast("Choose a .zip or .csv file first.");
+        return;
+      }
+      const fd = new FormData();
+      fd.append("file", fileInput.files[0]);
+      fd.append("auto_retrain", document.getElementById("upload-retrain").checked ? "true" : "false");
+      const res = await fetch("/api/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.detail || "Upload failed");
+        return;
+      }
+      showToast(`Imported: ${data.updated_files.join(", ")}`);
+      if (data.retrain_started) startRetrainPolling();
+    }
+
+    async function triggerRetrain(refreshPool, mode = null) {
+      const selMode = mode || (document.getElementById("retrain-mode-select") ? document.getElementById("retrain-mode-select").value : MODEL_MODE);
+      const res = await fetch("/api/retrain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_pool: !!refreshPool, mode: selMode }),
+      });
+      const data = await res.json();
+      updateRetrainUI(data.state);
+      if (data.started) {
+        showToast(`ML retrain started (${selMode})!`);
+        startRetrainPolling();
+      } else {
+        showToast("Retrain is already running.");
+      }
+    }
+
+    async function loadTasteLab() {
+      const [prRes, ddRes] = await Promise.all([
+        fetch("/api/probes").then(r => r.json()),
+        fetch("/api/datadriven/info").then(r => r.json()),
+      ]);
+      PROBES_LIST = prRes.probes || [];
+      renderProbesEditor();
+      renderDataDrivenInfo(ddRes);
+    }
+
+    function renderProbesEditor() {
+      const box = document.getElementById("probes-editor");
+      box.innerHTML = PROBES_LIST.map((p, idx) => `
+        <div class="probe-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <code style="font-size:0.78rem;color:#93c5fd">${esc(p.key)}</code>
+            ${p.is_custom ? `<span class="pill accent">Custom</span>` : `<span class="pill">Default</span>`}
+          </div>
+          <label style="font-size:0.78rem" class="muted">Display Label (shown in Top Taste Drivers)
+            <input type="text" id="probe-label-${idx}" value="${esc(p.label)}" style="width:100%;margin-top:4px" />
+          </label>
+          <label style="font-size:0.78rem" class="muted">Semantic Prompt (encoded by bge-small-en-v1.5)
+            <textarea rows="2" id="probe-prompt-${idx}" style="margin-top:4px">${esc(p.prompt)}</textarea>
+          </label>
+        </div>
+      `).join("");
+    }
+
+    async function saveProbes(retrain) {
+      const probes = PROBES_LIST.map((p, idx) => ({
+        key: p.key,
+        label: document.getElementById(`probe-label-${idx}`).value.trim() || p.default_label,
+        prompt: document.getElementById(`probe-prompt-${idx}`).value.trim() || p.default_prompt,
+      }));
+      const res = await fetch("/api/probes", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ probes, retrain: !!retrain }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.detail || "Failed to save probes");
+        return;
+      }
+      const data = await res.json();
+      PROBES_LIST = data.probes || [];
+      renderProbesEditor();
+      if (retrain) {
+        if (data.retrain_started) {
+          showToast("Custom probes saved! Retraining Standard model...");
+          startRetrainPolling();
+        } else {
+          showToast("Probes saved (a retrain is already running).");
+        }
+      } else {
+        showToast("Custom probes saved! Click 'Save & Retrain' when ready to update predictions.");
+      }
+    }
+
+    async function resetProbes() {
+      const res = await fetch("/api/probes/reset", { method: "POST" });
+      if (!res.ok) {
+        showToast("Failed to reset probes");
+        return;
+      }
+      const data = await res.json();
+      PROBES_LIST = data.probes || [];
+      renderProbesEditor();
+      showToast("Restored default 8 probes. Retrain Standard model to apply.");
+    }
+
+    function renderDataDrivenInfo(info) {
+      DATADRIVEN_READY = !!info.ready;
+      updateModelModeUI();
+      const pill = document.getElementById("dd-status-pill");
+      pill.textContent = info.ready ? "Ready ✓" : "Not trained yet";
+      pill.className = `pill ${info.ready ? "green" : ""}`;
+
+      const cmpBox = document.getElementById("dd-compare-box");
+      const clBox = document.getElementById("dd-clusters-box");
+      if (!info.ready) {
+        cmpBox.innerHTML = `<p class="muted" style="font-size:0.86rem">Click <strong>Activate / Retrain Data-Driven Add-On</strong> to learn your Love-vs-Dislike axis and 6 taste clusters purely from your ratings, benchmark it against your Standard model, and score recommendations.</p>`;
+        clBox.innerHTML = "";
+        return;
+      }
+
+      const dd = info.comparison || {};
+      const st = info.std_comparison || {};
+      const ddReg = (dd.regression_models || []).find(m => m.name === dd.winner_regressor);
+      const stReg = (st.regression_models || []).find(m => m.name === st.winner_regressor);
+      const ddClf = (dd.classification_models || []).find(c => c.name === dd.winner_classifier);
+      const stClf = (st.classification_models || []).find(c => c.name === st.winner_classifier);
+
+      cmpBox.innerHTML = `
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Model Mode</th><th>Winning Regressor</th><th>CV RMSE</th><th>CV Spearman ρ</th><th>NDCG@20</th><th>2026 RMSE</th><th>Elite ROC-AUC</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><strong>Standard (8 Probes + Tabular)</strong></td>
+                <td>${esc(st.winner_regressor || "-")}</td>
+                <td>${stReg ? stReg.cv.rmse.toFixed(4) : "-"}</td>
+                <td>${stReg ? stReg.cv.spearman_rho.toFixed(4) : "-"}</td>
+                <td>${stReg ? stReg.cv.ndcg_at_20.toFixed(4) : "-"}</td>
+                <td>${stReg ? stReg.holdout_2026.rmse.toFixed(4) : "-"}</td>
+                <td>${stClf ? stClf.cv.roc_auc.toFixed(4) : "-"}</td>
+              </tr>
+              <tr>
+                <td><strong>🧠 Pure Data-Driven Add-On</strong></td>
+                <td>${esc(dd.winner_regressor || "-")}</td>
+                <td>${ddReg ? ddReg.cv.rmse.toFixed(4) : "-"}</td>
+                <td>${ddReg ? ddReg.cv.spearman_rho.toFixed(4) : "-"}</td>
+                <td>${ddReg ? ddReg.cv.ndcg_at_20.toFixed(4) : "-"}</td>
+                <td>${ddReg ? ddReg.holdout_2026.rmse.toFixed(4) : "-"}</td>
+                <td>${ddClf ? ddClf.cv.roc_auc.toFixed(4) : "-"}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      `;
+
+      const clData = info.clusters || {};
+      const pol = clData.polarity || {};
+      const mostAligned = (pol.most_aligned || []).map(f => `<span class="tag" style="color:#6ee7b7">${esc(f.title)} (${f.rating}★)</span>`).join("");
+      const leastAligned = (pol.least_aligned || []).map(f => `<span class="tag" style="color:#fca5a5">${esc(f.title)} (${f.rating}★)</span>`).join("");
+      const clustersHtml = (clData.clusters || []).map(cl => `
+        <div class="cluster-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px">
+            <strong style="font-size:0.88rem">${esc(cl.label)}</strong>
+            <span class="pill ${cl.weight >= 0 ? "green" : ""}">${cl.weight >= 0 ? "+" : ""}${Number(cl.weight).toFixed(3)}</span>
+          </div>
+          <div class="muted" style="font-size:0.78rem;margin-bottom:6px">${cl.size} beloved films • avg ${cl.mean_rating}★</div>
+          <div>${(cl.top_films || []).map(f => `<span class="tag">${esc(f.title)} (${f.rating}★)</span>`).join("")}</div>
+        </div>
+      `).join("");
+
+      clBox.innerHTML = `
+        <h3 style="margin:6px 0 8px 0">What the Model Discovered From Your Watch History</h3>
+        <div style="font-size:0.84rem;margin-bottom:10px">
+          <div><strong>Love vs. Dislike Axis (Plot weight ${Number(pol.plot_weight || 0).toFixed(3)}, Reception weight ${Number(pol.rec_weight || 0).toFixed(3)}):</strong></div>
+          <div style="margin-top:4px"><span class="muted">Highest match:</span> ${mostAligned || "-"}</div>
+          <div style="margin-top:4px"><span class="muted">Lowest match:</span> ${leastAligned || "-"}</div>
+        </div>
+        <div class="cluster-grid">${clustersHtml}</div>
+      `;
+    }
+
+    async function activateDataDriven() {
+      const res = await fetch("/api/datadriven/activate", { method: "POST" });
+      const data = await res.json();
+      updateRetrainUI(data.state);
+      if (data.started) {
+        SWITCH_TO_DD_ON_DONE = true;
+        document.getElementById("dd-log").style.display = "block";
+        showToast("Training Pure Data-Driven Add-On...");
+        startRetrainPolling();
+      } else {
+        showToast("A pipeline job is already running.");
+      }
+    }
+
+    function updateRetrainUI(st) {
+      if (!st) return;
+      const badge = document.getElementById("hdr-retrain-badge");
+      const btnTop = document.getElementById("btn-retrain-top");
+      const btnPanel = document.getElementById("btn-retrain-panel");
+      const btnDd = document.getElementById("btn-dd-activate");
+      const btnPr = document.getElementById("btn-save-retrain-probes");
+      const logBox = document.getElementById("retrain-log");
+      const ddLog = document.getElementById("dd-log");
+
+      const running = st.status === "running";
+      btnTop.disabled = running;
+      btnPanel.disabled = running;
+      if (btnDd) btnDd.disabled = running;
+      if (btnPr) btnPr.disabled = running;
+      badge.textContent = running ? `Running: ${st.current_step}` : (st.status === "done" ? "Updated ✓" : st.status);
+      badge.className = `pill ${running ? "accent" : (st.status === "done" ? "green" : "")}`;
+      if (st.logs && st.logs.length) {
+        const txt = st.logs.join("\n");
+        logBox.textContent = txt;
+        logBox.scrollTop = logBox.scrollHeight;
+        if (ddLog) {
+          if (running || st.mode === "datadriven") ddLog.style.display = "block";
+          ddLog.textContent = txt;
+          ddLog.scrollTop = ddLog.scrollHeight;
+        }
+      }
+    }
+
+    function startRetrainPolling() {
+      if (POLL_TIMER) clearInterval(POLL_TIMER);
+      POLL_TIMER = setInterval(async () => {
+        const st = await fetch("/api/retrain/status").then(r => r.json());
+        updateRetrainUI(st);
+        if (st.status !== "running") {
+          clearInterval(POLL_TIMER);
+          POLL_TIMER = null;
+          if (st.status === "done") {
+            if (SWITCH_TO_DD_ON_DONE) {
+              SWITCH_TO_DD_ON_DONE = false;
+              MODEL_MODE = "datadriven";
+              DATADRIVEN_READY = true;
+            }
+            showToast("ML pipeline updated! Refreshing recommendations...");
+            await loadAll();
+            await loadTasteLab();
+          }
+        }
+      }, 2000);
+    }
+
+    document.addEventListener("click", (e) => {
+      const pop = document.getElementById("rate-popover");
+      if (pop.classList.contains("open") && !pop.contains(e.target) && !e.target.closest(".icon-btn.like")) {
+        closePopover();
+      }
+    });
+
+    // =========================================================================
+    // EMBEDDING SPACE VISUALIZER (BAAI/bge-small-en-v1.5)
+    // =========================================================================
+    const EMB_STATE = {
+      loaded: false,
+      points: [],
+      byId: new Map(),
+      selectedId: null,
+      neighborIds: new Set(),
+      neighborLines: [],
+      searchHighlightIds: new Set(),
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      dragging: false,
+      dragMoved: false,
+      lastX: 0,
+      lastY: 0,
+      hoverPoint: null,
+    };
+
+    const GENRE_PALETTE = [
+      "#f59e0b", "#3b82f6", "#10b981", "#ec4899", "#a855f7",
+      "#06b6d4", "#f97316", "#84cc16", "#ef4444", "#6366f1", "#14b8a6"
+    ];
+
+    function embKey(pt) {
+      return `${pt.media_type || "movie"}:${pt.tmdb_id}`;
+    }
+
+    function getPointColor(pt, mode) {
+      if (mode === "source") {
+        if (pt.source === "rated") return "#f59e0b";
+        if (pt.source === "watchlist") return "#3b82f6";
+        if (pt.source === "gem") return "#a855f7";
+        if (pt.source === "tv") return "#06b6d4";
+        if (pt.source === "tv_gem") return "#ec4899";
+        return "#10b981";
+      }
+      if (mode === "decade") {
+        if (!pt.year) return "#6e7681";
+        if (pt.year >= 2020) return "#10b981";
+        if (pt.year >= 2010) return "#3b82f6";
+        if (pt.year >= 2000) return "#a855f7";
+        if (pt.year >= 1990) return "#f59e0b";
+        if (pt.year >= 1980) return "#f97316";
+        return "#ef4444";
+      }
+      if (mode === "genre") {
+        const g = (pt.genres && pt.genres[0]) || "Other";
+        let h = 0;
+        for (let i = 0; i < g.length; i++) h = (h * 31 + g.charCodeAt(i)) >>> 0;
+        return GENRE_PALETTE[h % GENRE_PALETTE.length];
+      }
+      // rating
+      if (pt.rating == null) return "#4b5563";
+      if (pt.rating >= 4.5) return "#10b981";
+      if (pt.rating >= 4.0) return "#34d399";
+      if (pt.rating >= 3.0) return "#f59e0b";
+      if (pt.rating >= 2.0) return "#f97316";
+      return "#ef4444";
+    }
+
+    function updateEmbeddingLegend() {
+      const mode = document.getElementById("emb-color").value;
+      const el = document.getElementById("emb-legend");
+      let items = [];
+      if (mode === "rating") {
+        items = [
+          ["#10b981", "4.5–5.0★"], ["#34d399", "4.0★"], ["#f59e0b", "3.0–3.5★"],
+          ["#f97316", "2.0–2.5★"], ["#ef4444", "≤1.5★"], ["#4b5563", "Unrated"]
+        ];
+      } else if (mode === "source") {
+        items = [
+          ["#f59e0b", "Rated"], ["#3b82f6", "Watchlist"], ["#10b981", "Movie Candidate"],
+          ["#a855f7", "Movie Gem"], ["#06b6d4", "TV Candidate"], ["#ec4899", "TV Gem"]
+        ];
+      } else if (mode === "decade") {
+        items = [
+          ["#10b981", "2020s"], ["#3b82f6", "2010s"], ["#a855f7", "2000s"],
+          ["#f59e0b", "1990s"], ["#f97316", "1980s"], ["#ef4444", "Pre-1980"]
+        ];
+      } else {
+        items = [["#8b949e", "Colored deterministically by primary genre"]];
+      }
+      el.innerHTML = items.map(([c, label]) =>
+        `<span style="display:inline-flex;align-items:center;gap:5px"><span style="width:9px;height:9px;border-radius:50%;background:${c};display:inline-block"></span>${esc(label)}</span>`
+      ).join("");
+    }
+
+    async function loadEmbeddingMap() {
+      const dataset = document.getElementById("emb-dataset").value;
+      const space = document.getElementById("emb-space").value;
+      const method = document.getElementById("emb-method").value;
+      const pill = document.getElementById("emb-status-pill");
+      pill.textContent = method === "tsne" ? "Computing t-SNE..." : "Loading...";
+      pill.className = "pill accent";
+      try {
+        const res = await fetch(`/api/embeddings/map?dataset=${encodeURIComponent(dataset)}&space=${encodeURIComponent(space)}&method=${encodeURIComponent(method)}`);
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        EMB_STATE.loaded = true;
+        EMB_STATE.points = data.points || [];
+        EMB_STATE.byId = new Map(EMB_STATE.points.map(p => [embKey(p), p]));
+        EMB_STATE.selectedId = null;
+        EMB_STATE.neighborIds = new Set();
+        EMB_STATE.neighborLines = [];
+        EMB_STATE.searchHighlightIds = new Set();
+        resetEmbeddingView(false);
+        const varTxt = (data.explained_variance && data.explained_variance.length === 2)
+          ? ` • ${data.explained_variance[0]}% + ${data.explained_variance[1]}% var`
+          : "";
+        pill.textContent = `${data.count} items${varTxt}`;
+        pill.className = "pill green";
+        initEmbeddingCanvasEvents();
+        drawEmbeddingCanvas();
+      } catch (e) {
+        pill.textContent = `Error: ${e.message}`;
+        pill.className = "pill";
+      }
+    }
+
+    function resetEmbeddingView(redraw = true) {
+      EMB_STATE.zoom = 1;
+      EMB_STATE.panX = 0;
+      EMB_STATE.panY = 0;
+      if (redraw) drawEmbeddingCanvas();
+    }
+
+    function embToScreen(pt, w, h) {
+      const pad = 34;
+      const cx = w / 2 + EMB_STATE.panX;
+      const cy = h / 2 + EMB_STATE.panY;
+      const scale = Math.min(w - pad * 2, h - pad * 2) * 0.48 * EMB_STATE.zoom;
+      return [cx + pt.x * scale, cy - pt.y * scale];
+    }
+
+    function drawEmbeddingCanvas() {
+      const canvas = document.getElementById("emb-canvas");
+      if (!canvas) return;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(300, rect.width || 700);
+      const h = Math.max(300, rect.height || 600);
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      // Subtle crosshair axes
+      ctx.strokeStyle = "rgba(48, 54, 61, 0.45)";
+      ctx.lineWidth = 1;
+      const [ox, oy] = embToScreen({ x: 0, y: 0 }, w, h);
+      ctx.beginPath();
+      ctx.moveTo(0, oy); ctx.lineTo(w, oy);
+      ctx.moveTo(ox, 0); ctx.lineTo(ox, h);
+      ctx.stroke();
+
+      const colorMode = document.getElementById("emb-color").value;
+      updateEmbeddingLegend();
+
+      const hasHighlight = EMB_STATE.searchHighlightIds.size > 0 || EMB_STATE.selectedId != null;
+
+      // Neighbor connection lines
+      if (EMB_STATE.selectedId != null && EMB_STATE.neighborLines.length > 0) {
+        const anchor = EMB_STATE.byId.get(EMB_STATE.selectedId);
+        if (anchor) {
+          const [ax, ay] = embToScreen(anchor, w, h);
+          ctx.strokeStyle = "rgba(245, 158, 11, 0.42)";
+          ctx.lineWidth = 1.25;
+          for (const nid of EMB_STATE.neighborLines) {
+            const np = EMB_STATE.byId.get(nid);
+            if (!np) continue;
+            const [nx, ny] = embToScreen(np, w, h);
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(nx, ny);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // Points
+      for (const pt of EMB_STATE.points) {
+        const [sx, sy] = embToScreen(pt, w, h);
+        if (sx < -20 || sx > w + 20 || sy < -20 || sy > h + 20) continue;
+        const k = embKey(pt);
+        const isSel = k === EMB_STATE.selectedId;
+        const isNbr = EMB_STATE.neighborIds.has(k);
+        const isSearch = EMB_STATE.searchHighlightIds.has(k);
+        const isHover = EMB_STATE.hoverPoint && embKey(EMB_STATE.hoverPoint) === k;
+
+        ctx.globalAlpha = (!hasHighlight || isSel || isNbr || isSearch || isHover) ? 0.92 : 0.22;
+        ctx.fillStyle = getPointColor(pt, colorMode);
+        const r = isSel ? 7 : (isSearch || isNbr || isHover ? 5.2 : 3.6);
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (isSel || isSearch || isHover) {
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = isSel ? "#ffffff" : (isSearch ? "#f59e0b" : "#e6edf3");
+          ctx.lineWidth = isSel ? 2.5 : 1.5;
+          ctx.stroke();
+        }
+      }
+
+      // Labels for selected, hovered, or small search results
+      ctx.globalAlpha = 1;
+      ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
+      const labelPts = [];
+      if (EMB_STATE.selectedId != null && EMB_STATE.byId.has(EMB_STATE.selectedId)) {
+        labelPts.push(EMB_STATE.byId.get(EMB_STATE.selectedId));
+      }
+      if (EMB_STATE.hoverPoint) labelPts.push(EMB_STATE.hoverPoint);
+      if (EMB_STATE.searchHighlightIds.size > 0 && EMB_STATE.searchHighlightIds.size <= 15) {
+        for (const id of EMB_STATE.searchHighlightIds) {
+          if (EMB_STATE.byId.has(id)) labelPts.push(EMB_STATE.byId.get(id));
+        }
+      }
+      const labeled = new Set();
+      for (const pt of labelPts) {
+        if (!pt || labeled.has(embKey(pt))) continue;
+        labeled.add(embKey(pt));
+        const [sx, sy] = embToScreen(pt, w, h);
+        ctx.fillStyle = "rgba(13, 17, 23, 0.85)";
+        const text = pt.title + (pt.year ? ` (${pt.year})` : "");
+        const tw = ctx.measureText(text).width;
+        ctx.fillRect(sx + 8, sy - 9, tw + 8, 17);
+        ctx.fillStyle = "#e6edf3";
+        ctx.fillText(text, sx + 12, sy + 3);
+      }
+    }
+
+    function initEmbeddingCanvasEvents() {
+      const canvas = document.getElementById("emb-canvas");
+      if (!canvas || canvas.dataset.bound === "1") return;
+      canvas.dataset.bound = "1";
+
+      canvas.addEventListener("mousedown", (e) => {
+        EMB_STATE.dragging = true;
+        EMB_STATE.dragMoved = false;
+        EMB_STATE.lastX = e.clientX;
+        EMB_STATE.lastY = e.clientY;
+        canvas.style.cursor = "grabbing";
+      });
+
+      window.addEventListener("mouseup", () => {
+        if (EMB_STATE.dragging) {
+          EMB_STATE.dragging = false;
+          canvas.style.cursor = "grab";
+        }
+      });
+
+      canvas.addEventListener("mousemove", (e) => {
+        const rect = canvas.getBoundingClientRect();
+        if (EMB_STATE.dragging) {
+          const dx = e.clientX - EMB_STATE.lastX;
+          const dy = e.clientY - EMB_STATE.lastY;
+          if (Math.abs(dx) > 2 || Math.abs(dy) > 2) EMB_STATE.dragMoved = true;
+          EMB_STATE.panX += dx;
+          EMB_STATE.panY += dy;
+          EMB_STATE.lastX = e.clientX;
+          EMB_STATE.lastY = e.clientY;
+          drawEmbeddingCanvas();
+          return;
+        }
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        let best = null;
+        let bestDist = 12 * 12;
+        for (const pt of EMB_STATE.points) {
+          const [sx, sy] = embToScreen(pt, rect.width, rect.height);
+          const d2 = (sx - mx) * (sx - mx) + (sy - my) * (sy - my);
+          if (d2 < bestDist) {
+            bestDist = d2;
+            best = pt;
+          }
+        }
+        EMB_STATE.hoverPoint = best;
+        const tip = document.getElementById("emb-tooltip");
+        if (best) {
+          const ratingStr = best.rating != null ? `★ ${best.rating}` : (best.vote_average != null ? `TMDB ${best.vote_average}` : "");
+          const typeIcon = best.media_type === "tv" ? "📺 " : "";
+          tip.innerHTML = `
+            <strong>${typeIcon}${esc(best.title)}</strong> ${best.year ? `<span class="muted">(${best.year})</span>` : ""}
+            <div class="muted" style="font-size:0.75rem;margin-top:2px">${esc((best.genres || []).slice(0, 3).join(", "))}</div>
+            <div style="font-size:0.76rem;margin-top:3px;color:var(--accent)">${esc(ratingStr)} • ${esc(best.source)}</div>
+          `;
+          tip.style.left = `${e.clientX + 14}px`;
+          tip.style.top = `${e.clientY + 14}px`;
+          tip.style.display = "block";
+          canvas.style.cursor = "pointer";
+        } else {
+          tip.style.display = "none";
+          canvas.style.cursor = "grab";
+        }
+        drawEmbeddingCanvas();
+      });
+
+      canvas.addEventListener("mouseleave", () => {
+        document.getElementById("emb-tooltip").style.display = "none";
+      });
+
+      canvas.addEventListener("click", () => {
+        if (EMB_STATE.dragMoved) return;
+        if (EMB_STATE.hoverPoint) {
+          selectEmbeddingMovie(embKey(EMB_STATE.hoverPoint));
+        }
+      });
+
+      canvas.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.15 : 0.87;
+        const nextZoom = Math.max(0.5, Math.min(25, EMB_STATE.zoom * factor));
+        const rect = canvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left - rect.width / 2;
+        const my = e.clientY - rect.top - rect.height / 2;
+        const ratio = nextZoom / EMB_STATE.zoom;
+        EMB_STATE.panX = mx - (mx - EMB_STATE.panX) * ratio;
+        EMB_STATE.panY = my - (my - EMB_STATE.panY) * ratio;
+        EMB_STATE.zoom = nextZoom;
+        drawEmbeddingCanvas();
+      }, { passive: false });
+
+      window.addEventListener("resize", () => {
+        if (document.getElementById("panel-embeddings").classList.contains("active")) {
+          drawEmbeddingCanvas();
+        }
+      });
+    }
+
+    function renderEmbWatchlistControl(item) {
+      const k = embKey(item);
+      if (item.is_watched) {
+        return `<span class="pill" style="font-size:0.75rem">✓ Watched</span>`;
+      }
+      if (item.in_watchlist) {
+        return `<span class="pill green" style="font-size:0.75rem">✓ In Watchlist</span>`;
+      }
+      return `<button type="button" id="emb-wl-btn-${k.replace(":", "-")}" class="primary" style="padding:5px 10px;font-size:0.78rem" onclick="addEmbeddingToWatchlist('${k}')">+ Add to Watchlist</button>`;
+    }
+
+    async function addEmbeddingToWatchlist(itemKey) {
+      const item = EMB_STATE.byId.get(itemKey);
+      if (!item) return;
+      const btn = document.getElementById(`emb-wl-btn-${itemKey.replace(":", "-")}`);
+      if (btn) { btn.disabled = true; btn.textContent = "Adding..."; }
+      try {
+        const res = await fetch("/api/watchlist", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: item.title,
+            year: item.year,
+            tmdb_id: item.tmdb_id,
+            media_type: item.media_type || "movie",
+            genres: item.genres || [],
+            directors: item.directors || [],
+            overview: item.overview || "",
+            vote_average: item.vote_average,
+            imdb_rating: item.imdb_rating,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Failed");
+        item.in_watchlist = true;
+        if (btn) btn.outerHTML = `<span class="pill green" style="font-size:0.75rem">✓ In Watchlist</span>`;
+        if (typeof data.pending_changes === "number") updatePendingBadge(data.pending_changes);
+        showToast(`Added "${item.title}" to Watchlist`);
+        loadAll();
+      } catch (e) {
+        if (btn) { btn.disabled = false; btn.textContent = "+ Add to Watchlist"; }
+        showToast(`Failed to add: ${e.message}`);
+      }
+    }
+
+    async function selectEmbeddingMovie(itemKey, centerOnPoint = false) {
+      EMB_STATE.selectedId = itemKey;
+      const pt = EMB_STATE.byId.get(itemKey);
+      if (centerOnPoint && pt) {
+        const canvas = document.getElementById("emb-canvas");
+        const rect = canvas.getBoundingClientRect();
+        const pad = 34;
+        const scale = Math.min(rect.width - pad * 2, rect.height - pad * 2) * 0.48 * Math.max(EMB_STATE.zoom, 2.2);
+        EMB_STATE.zoom = Math.max(EMB_STATE.zoom, 2.2);
+        EMB_STATE.panX = -pt.x * scale;
+        EMB_STATE.panY = pt.y * scale;
+      }
+
+      const [mediaType, tmdbIdStr] = String(itemKey).includes(":")
+        ? String(itemKey).split(":")
+        : ["movie", String(itemKey)];
+      const tmdbId = Number(tmdbIdStr);
+
+      const dataset = document.getElementById("emb-dataset").value;
+      const space = document.getElementById("emb-space").value;
+      const inspector = document.getElementById("emb-inspector");
+      inspector.innerHTML = `<div class="muted">Computing exact 384-D cosine neighbors...</div>`;
+      try {
+        const data = await fetch(`/api/embeddings/neighbors?dataset=${encodeURIComponent(dataset)}&space=${encodeURIComponent(space)}&tmdb_id=${tmdbId}&media_type=${encodeURIComponent(mediaType)}&k=15`).then(r => r.json());
+        const anchor = data.anchor;
+        const nbrs = data.neighbors || [];
+        EMB_STATE.neighborIds = new Set(nbrs.map(n => embKey(n)));
+        EMB_STATE.neighborLines = nbrs.slice(0, 10).map(n => embKey(n));
+        drawEmbeddingCanvas();
+
+        const typeBadge = anchor.media_type === "tv" ? `<span class="pill" style="font-size:0.72rem">📺 TV</span>` : "";
+        inspector.innerHTML = `
+          <div style="border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:10px">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+              <strong style="font-size:1rem">${esc(anchor.title)} ${anchor.year ? `<span class="muted">(${anchor.year})</span>` : ""}</strong>
+              <span class="pill accent">${anchor.rating != null ? `★ ${anchor.rating}` : esc(anchor.source)}</span>
+            </div>
+            <div class="muted" style="font-size:0.8rem;margin-top:4px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+              ${typeBadge}
+              <span>${esc((anchor.genres || []).join(", "))}</span>
+              ${anchor.directors && anchor.directors.length ? `<span>• Dir: ${esc(anchor.directors.join(", "))}</span>` : ""}
+            </div>
+            <div style="margin-top:9px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              ${renderEmbWatchlistControl(anchor)}
+            </div>
+            ${anchor.overview ? `<p class="muted" style="font-size:0.8rem;margin:8px 0 0;line-height:1.45">${esc(anchor.overview)}</p>` : ""}
+          </div>
+          <div style="font-weight:700;font-size:0.86rem;margin-bottom:8px">Top 15 Nearest in 384-D BAAI Space</div>
+          <div style="display:flex;flex-direction:column;gap:6px">
+            ${nbrs.map(n => `
+              <button type="button" onclick="selectEmbeddingMovie('${embKey(n)}', true)" style="justify-content:space-between;text-align:left;padding:7px 10px;font-weight:500">
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:72%">
+                  ${n.media_type === "tv" ? "📺 " : ""}<strong>${esc(n.title)}</strong> ${n.year ? `<span class="muted">(${n.year})</span>` : ""}
+                  ${n.rating != null ? `<span style="color:var(--accent);font-size:0.76rem"> ★${n.rating}</span>` : ""}
+                </span>
+                <span class="pill green" style="font-size:0.74rem">${(n.similarity * 100).toFixed(1)}%</span>
+              </button>
+            `).join("")}
+          </div>
+        `;
+      } catch (e) {
+        inspector.innerHTML = `<div class="muted">Failed to load neighbors: ${esc(e.message)}</div>`;
+      }
+    }
+
+    function onEmbeddingTitleSearch() {
+      const q = document.getElementById("emb-title-search").value.trim().toLowerCase();
+      if (!q) {
+        EMB_STATE.searchHighlightIds = new Set();
+        drawEmbeddingCanvas();
+        return;
+      }
+      const matches = EMB_STATE.points.filter(p =>
+        p.title.toLowerCase().includes(q) ||
+        (p.directors || []).some(d => d.toLowerCase().includes(q)) ||
+        (p.genres || []).some(g => g.toLowerCase().includes(q))
+      );
+      EMB_STATE.searchHighlightIds = new Set(matches.map(m => embKey(m)));
+      drawEmbeddingCanvas();
+
+      const inspector = document.getElementById("emb-inspector");
+      inspector.innerHTML = `
+        <div style="font-weight:700;font-size:0.88rem;margin-bottom:8px">Matches (${matches.length})</div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          ${matches.slice(0, 40).map(m => `
+            <button type="button" onclick="selectEmbeddingMovie('${embKey(m)}', true)" style="justify-content:space-between;text-align:left;padding:7px 10px;font-weight:500">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:78%">
+                ${m.media_type === "tv" ? "📺 " : ""}<strong>${esc(m.title)}</strong> ${m.year ? `<span class="muted">(${m.year})</span>` : ""}
+              </span>
+              <span class="muted" style="font-size:0.76rem">${m.rating != null ? `★${m.rating}` : esc(m.source)}</span>
+            </button>
+          `).join("") || `<div class="muted" style="font-size:0.84rem">No matching items in current dataset.</div>`}
+        </div>
+      `;
+    }
+
+    async function runSemanticSearch() {
+      const q = document.getElementById("emb-semantic-query").value.trim();
+      if (!q) return;
+      const dataset = document.getElementById("emb-dataset").value;
+      const space = document.getElementById("emb-space").value;
+      const inspector = document.getElementById("emb-inspector");
+      inspector.innerHTML = `<div class="muted">Encoding "${esc(q)}" with BAAI/bge-small-en-v1.5...</div>`;
+      try {
+        const data = await fetch(`/api/embeddings/neighbors?dataset=${encodeURIComponent(dataset)}&space=${encodeURIComponent(space)}&query=${encodeURIComponent(q)}&k=20`).then(r => r.json());
+        const hits = data.neighbors || [];
+        EMB_STATE.selectedId = null;
+        EMB_STATE.neighborIds = new Set();
+        EMB_STATE.neighborLines = [];
+        EMB_STATE.searchHighlightIds = new Set(hits.map(h => embKey(h)));
+        drawEmbeddingCanvas();
+
+        inspector.innerHTML = `
+          <div style="font-weight:700;font-size:0.88rem;margin-bottom:8px">Semantic Matches for "${esc(q)}"</div>
+          <div style="display:flex;flex-direction:column;gap:6px">
+            ${hits.map(h => `
+              <button type="button" onclick="selectEmbeddingMovie('${embKey(h)}', true)" style="justify-content:space-between;text-align:left;padding:7px 10px;font-weight:500">
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:72%">
+                  ${h.media_type === "tv" ? "📺 " : ""}<strong>${esc(h.title)}</strong> ${h.year ? `<span class="muted">(${h.year})</span>` : ""}
+                  ${h.rating != null ? `<span style="color:var(--accent);font-size:0.76rem"> ★${h.rating}</span>` : ""}
+                </span>
+                <span class="pill green" style="font-size:0.74rem">${(h.similarity * 100).toFixed(1)}%</span>
+              </button>
+            `).join("")}
+          </div>
+        `;
+      } catch (e) {
+        inspector.innerHTML = `<div class="muted">Semantic search failed: ${esc(e.message)}</div>`;
+      }
+    }
+
+    initTMDBGenres();
+    loadAll();
+    loadTasteLab();
+  </script>
+</body>
+</html>
