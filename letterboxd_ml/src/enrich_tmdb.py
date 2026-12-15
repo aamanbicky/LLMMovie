@@ -323,6 +323,8 @@ def hydrate_tmdb_details(
         "vote_average": detail.get("vote_average"),
         "vote_count": detail.get("vote_count"),
         "popularity": detail.get("popularity"),
+        "poster_path": detail.get("poster_path") or "",
+        "backdrop_path": detail.get("backdrop_path") or "",
         "budget": budget,
         "revenue": revenue,
         "match_confidence": float(match_confidence),

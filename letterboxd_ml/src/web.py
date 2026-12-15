@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+import base64
+import hmac
 import json
+import os
 import re
 import threading
 from datetime import datetime, timezone
@@ -13,17 +16,23 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, File, Form, HTTPException, Path as FastPath, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from src.config import Settings, get_mode_paths, get_settings
 from src.diagnostics import run_diagnostics
-from src.enrich_external import run_enrich_external
+from src.enrich_external import (
+    attach_external_features_to_df,
+    ensure_imdb_ratings,
+    fetch_omdb_batch,
+    fetch_wikipedia_reception_batch,
+    run_enrich_external,
+)
 from src.enrich_tmdb import TMDBClient, run_enrich
 from src.features import (
-    _detect_device,
+    _get_sentence_transformer,
     build_reception_text,
     build_semantic_text,
     compute_probe_scores,
@@ -35,7 +44,6 @@ from src.features import (
 from src.feedback import hidden_ids, record_feedback
 from src.ingest import normalize_title, run_ingest
 from src.recommend import (
-    _enrich_new_pool_external,
     _hydrate_pool,
     _score_candidates,
     build_driver_labels,
@@ -43,6 +51,14 @@ from src.recommend import (
     compute_because_you_loved,
     is_excluded_title,
     run_recommend,
+)
+from src.title_details import (
+    enrich_table_rows,
+    get_rated_library,
+    get_title_detail,
+    get_title_trailer,
+    rank_by_mood,
+    resolve_external_link,
 )
 from src.train import run_train
 from src.user_data import (
@@ -111,6 +127,11 @@ class WatchlistAddRequest(BaseModel):
 
 class DeleteRateRequest(BaseModel):
     letterboxd_uri: str
+
+
+class MoodRankRequest(BaseModel):
+    mood: str = Field(..., min_length=1, max_length=200)
+    items: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class RetrainManager:
@@ -256,12 +277,57 @@ def _df_to_records(csv_path: Path) -> list[dict[str, Any]]:
     return records
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    demo_readonly: bool | None = None,
+    demo_passcode: str | None = None,
+) -> FastAPI:
     cfg = settings or get_settings()
     cfg.ensure_dirs()
     retrain_mgr = RetrainManager()
 
+    is_readonly = (
+        demo_readonly
+        if demo_readonly is not None
+        else os.getenv("DEMO_READONLY", "").strip().lower() in {"1", "true", "yes", "on"}
+    )
+    passcode = (
+        demo_passcode
+        if demo_passcode is not None
+        else os.getenv("DEMO_PASSCODE", "").strip()
+    )
+
     app = FastAPI(title="Letterboxd ML Taste & Recommender")
+
+    if passcode or is_readonly:
+        @app.middleware("http")
+        async def _demo_guard_middleware(request: Request, call_next: Any) -> Response:
+            if passcode:
+                auth = request.headers.get("authorization") or ""
+                ok = False
+                if auth.lower().startswith("basic "):
+                    try:
+                        decoded = base64.b64decode(auth.split(" ", 1)[1].strip()).decode("utf-8")
+                        _, _, pwd = decoded.partition(":")
+                        ok = hmac.compare_digest(pwd, passcode)
+                    except Exception:
+                        ok = False
+                if not ok:
+                    return Response(
+                        status_code=401,
+                        content="Authentication required.",
+                        headers={"WWW-Authenticate": 'Basic realm="Letterboxd Taste ML"'},
+                    )
+
+            if is_readonly and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+                if request.url.path != "/api/mood-rank":
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Read-only demo mode: edits, uploads, and retraining are disabled."},
+                    )
+
+            return await call_next(request)
+
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -336,6 +402,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tv_gems = _filter_discovery(_df_to_records(rec_dir / "series_hidden_gems.csv"), "tv")
         return {
             "model_mode": model_mode,
+            "demo_readonly": is_readonly,
             "datadriven_ready": _is_datadriven_ready(),
             "plots_prefix": str(paths["plots_prefix"]),
             "comparison": comp,
@@ -398,7 +465,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 continue
             unscored_app.append(item)
 
-        return list(reversed(unscored_app)) + merged
+        return enrich_table_rows(list(reversed(unscored_app)) + merged, cfg, default_media_type="movie")
 
     @app.get("/api/movies")
     def api_movies(
@@ -407,7 +474,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> list[dict[str, Any]]:
         rec_dir = Path(get_mode_paths(cfg, model_mode)["rec_dir"])
         fname = "movie_hidden_gems.csv" if mode == "gems" else "movie_recommendations.csv"
-        return _filter_discovery(_df_to_records(rec_dir / fname), "movie")
+        return enrich_table_rows(
+            _filter_discovery(_df_to_records(rec_dir / fname), "movie"),
+            cfg,
+            default_media_type="movie",
+        )
 
     @app.get("/api/series")
     def api_series(
@@ -416,7 +487,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> list[dict[str, Any]]:
         rec_dir = Path(get_mode_paths(cfg, model_mode)["rec_dir"])
         fname = "series_hidden_gems.csv" if mode == "gems" else "series_recommendations.csv"
-        return _filter_discovery(_df_to_records(rec_dir / fname), "tv")
+        return enrich_table_rows(
+            _filter_discovery(_df_to_records(rec_dir / fname), "tv"),
+            cfg,
+            default_media_type="tv",
+        )
 
     @app.post("/api/feedback")
     def api_feedback(req: FeedbackRequest) -> dict[str, Any]:
@@ -463,7 +538,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def api_error_audit(
         model_mode: str = Query("standard", pattern="^(standard|datadriven)$"),
     ) -> list[dict[str, Any]]:
-        return _df_to_records(Path(get_mode_paths(cfg, model_mode)["error_audit"]))
+        rows = _df_to_records(Path(get_mode_paths(cfg, model_mode)["error_audit"]))
+        enr_path = cfg.data_dir / "tmdb_enriched.parquet"
+        if rows and enr_path.exists():
+            enr = pd.read_parquet(enr_path, columns=["Name", "tmdb_title", "Year", "tmdb_id", "media_type"])
+            lookup: dict[tuple[str, int | None], tuple[int, str]] = {}
+            for _, er in enr.iterrows():
+                if pd.isna(er.get("tmdb_id")):
+                    continue
+                tid = int(er["tmdb_id"])
+                mt = str(er.get("media_type") or "movie")
+                yr = int(er["Year"]) if pd.notna(er.get("Year")) else None
+                for nm in (er.get("Name"), er.get("tmdb_title")):
+                    nt = normalize_title(str(nm or ""))
+                    if nt:
+                        lookup.setdefault((nt, yr), (tid, mt))
+                        lookup.setdefault((nt, None), (tid, mt))
+            for r in rows:
+                nt = normalize_title(str(r.get("Name") or ""))
+                yr = int(r["Year"]) if r.get("Year") is not None else None
+                hit = lookup.get((nt, yr)) or lookup.get((nt, None))
+                if hit:
+                    r["tmdb_id"], r["media_type"] = hit
+        return rows
 
     @app.get("/api/probes")
     def api_get_probes() -> dict[str, Any]:
@@ -512,6 +609,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     _GENRE_CACHE: dict[str, list[dict[str, Any]]] = {}
     _ML_CACHE: dict[str, Any] = {}
+    _DISCOVER_CACHE: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
 
     def _get_ml_bundle(model_mode: str = "standard") -> dict[str, Any] | None:
         paths = get_mode_paths(cfg, model_mode)
@@ -521,14 +619,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return None
         mtime = (reg_path.stat().st_mtime, clf_path.stat().st_mtime)
         if "st" not in _ML_CACHE:
-            from sentence_transformers import SentenceTransformer
-
-            try:
-                _ML_CACHE["st"] = SentenceTransformer(
-                    cfg.embedding_model, device=_detect_device(), local_files_only=True
-                )
-            except Exception:
-                _ML_CACHE["st"] = SentenceTransformer(cfg.embedding_model, device=_detect_device())
+            _ML_CACHE["st"] = _get_sentence_transformer(cfg.embedding_model)
         enr_path = cfg.data_dir / "tmdb_enriched.parquet"
         emb_path = cfg.data_dir / "embeddings_ratings.npy"
         if "ratings_df" not in _ML_CACHE and enr_path.exists() and emb_path.exists():
@@ -601,6 +692,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         min_votes: int = Query(50, ge=0),
         max_votes: int | None = Query(None, ge=1),
         page: int = Query(1, ge=1, le=50),
+        limit: int = Query(10, ge=1, le=20),
         hide_seen: bool = Query(True),
         model_mode: str = Query("standard", pattern="^(standard|datadriven)$"),
     ) -> list[dict[str, Any]]:
@@ -631,7 +723,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         # Build full exclusion sets from watched, rated, and watchlist
         ex_ids: set[int] = set()
-        ex_titles: set[str] = set(rated_titles)
+        ex_titles: dict[str, set[int | None]] = {rt: {None} for rt in rated_titles if rt}
         if hide_seen:
             p_r = cfg.data_dir / "letterboxd_master.parquet"
             p_w = cfg.data_dir / "letterboxd_watched.parquet"
@@ -646,15 +738,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     pd.read_parquet(p_er) if p_er.exists() else None,
                     pd.read_parquet(p_ewl) if p_ewl.exists() else None,
                 )
-                ex_titles.update(rated_titles)
+                for rt in rated_titles:
+                    if rt:
+                        ex_titles.setdefault(rt, set()).add(None)
 
         raw_by_id: dict[int, dict[str, Any]] = {}
-        cand_ids: list[int] = []
-        start_tmdb_page = (page - 1) * 3 + 1
-        for tmdb_page in range(start_tmdb_page, start_tmdb_page + 3):
-            page_params = {**params, "page": tmdb_page}
-            data = client.get(f"/discover/{media_type}", page_params)
-            results_raw = data.get("results") or []
+        unseen_ids: list[int] = []
+        target_offset = (page - 1) * limit
+        target_end = page * limit
+        max_tmdb_page = page + 3
+        now_ts = datetime.now(timezone.utc).timestamp()
+
+        for tmdb_page in range(1, max_tmdb_page + 1):
+            cache_key = (
+                media_type,
+                genres.strip(),
+                sort_by,
+                float(min_rating),
+                int(min_votes),
+                max_votes,
+                tmdb_page,
+            )
+            cached_entry = _DISCOVER_CACHE.get(cache_key)
+            if cached_entry and (now_ts - cached_entry[0]) < 300.0:
+                results_raw = cached_entry[1]
+            else:
+                page_params = {**params, "page": tmdb_page}
+                data = client.get(f"/discover/{media_type}", page_params)
+                results_raw = data.get("results") or []
+                if len(_DISCOVER_CACHE) >= 80:
+                    _DISCOVER_CACHE.pop(next(iter(_DISCOVER_CACHE)))
+                _DISCOVER_CACHE[cache_key] = (now_ts, results_raw)
+
             if not results_raw:
                 break
             for item in results_raw:
@@ -674,92 +789,135 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if hide_seen and is_excluded_title(title, tid, ex_ids, ex_titles, candidate_year=cand_year):
                     continue
                 raw_by_id[tid] = item
-                cand_ids.append(tid)
-            if len(cand_ids) >= 40:
+                unseen_ids.append(tid)
+            if len(unseen_ids) >= target_end:
                 break
 
+        cand_ids = unseen_ids[target_offset:target_end]
         if not cand_ids:
             return []
 
         bundle = _get_ml_bundle(model_mode)
+        active_mode = model_mode
+        if bundle is None and model_mode != "standard":
+            bundle = _get_ml_bundle("standard")
+            active_mode = "standard"
+
         if bundle is not None:
-            hyd_df = _hydrate_pool(client, media_type, cand_ids, max_workers=8)
-            if not hyd_df.empty:
-                hyd_df = _enrich_new_pool_external(hyd_df, cfg)
-                texts = [build_semantic_text(row) for _, row in hyd_df.iterrows()]
-                emb = np.asarray(
-                    bundle["st"].encode(
-                        texts, batch_size=32, normalize_embeddings=True, show_progress_bar=False
-                    ),
-                    dtype=np.float32,
-                )
-                if model_mode == "datadriven":
-                    rec_texts = [build_reception_text(row) for _, row in hyd_df.iterrows()]
-                    rec_emb = np.asarray(
+            try:
+                hyd_df = _hydrate_pool(client, media_type, cand_ids, max_workers=8)
+                if not hyd_df.empty:
+                    if "imdb_id" in hyd_df.columns:
+                        imdb_ids = hyd_df["imdb_id"].dropna().astype(str).tolist()
+                        imdb_pq = cfg.data_dir / "imdb_ratings.parquet"
+                        imdb_df = (
+                            ensure_imdb_ratings(cfg)
+                            if imdb_pq.exists()
+                            else pd.DataFrame(columns=["imdb_id", "imdb_rating", "imdb_votes"])
+                        )
+                        omdb_cache = fetch_omdb_batch(imdb_ids, settings=cfg, max_new_requests=0)
+                        wiki_cache = fetch_wikipedia_reception_batch(imdb_ids, settings=cfg, max_new_requests=0)
+                        hyd_df = attach_external_features_to_df(hyd_df, imdb_df, omdb_cache, wiki_cache)
+
+                    texts = [build_semantic_text(row) for _, row in hyd_df.iterrows()]
+                    emb = np.asarray(
                         bundle["st"].encode(
-                            rec_texts, batch_size=32, normalize_embeddings=True, show_progress_bar=False
+                            texts, batch_size=32, normalize_embeddings=True, show_progress_bar=False
                         ),
                         dtype=np.float32,
                     )
-                    probes = compute_probe_scores(rec_emb, settings=cfg)
-                else:
-                    rec_emb = None
-                    probes = None
-                scored = _score_candidates(
-                    hyd_df,
-                    emb,
-                    bundle["reg"],
-                    bundle["clf"],
-                    reception_embeddings=rec_emb,
-                    probe_scores=probes,
-                    custom_labels=build_driver_labels(cfg, mode=model_mode),
-                    settings=cfg,
-                    mode=model_mode,
-                )
-                if media_type == "tv" and not scored.empty:
-                    scored["tv_percentile"] = np.round(
-                        scored["composite_score"].rank(pct=True, method="average") * 100.0, 1
-                    )
-                if bundle.get("ratings_df") is not None and bundle.get("ratings_emb") is not None:
-                    id_to_pos = {int(tid): i for i, tid in enumerate(hyd_df["tmdb_id"].tolist())}
-                    aligned_emb = np.vstack([emb[id_to_pos[int(tid)]] for tid in scored["tmdb_id"].tolist()])
-                    scored["because_you_loved"] = compute_because_you_loved(
-                        aligned_emb, bundle["ratings_df"], bundle["ratings_emb"], top_k=2
-                    )
-                else:
-                    scored["because_you_loved"] = ""
+                    if active_mode == "datadriven":
+                        rec_texts = [build_reception_text(row) for _, row in hyd_df.iterrows()]
+                        rec_emb = np.asarray(
+                            bundle["st"].encode(
+                                rec_texts, batch_size=32, normalize_embeddings=True, show_progress_bar=False
+                            ),
+                            dtype=np.float32,
+                        )
+                        probes = compute_probe_scores(rec_emb, settings=cfg)
+                    else:
+                        rec_emb = None
+                        probes = None
 
-                results: list[dict[str, Any]] = []
-                for _, row in scored.iterrows():
-                    tid = int(row["tmdb_id"])
-                    raw = raw_by_id.get(tid, {})
-                    poster = raw.get("poster_path")
-                    results.append(
-                        {
-                            "tmdb_id": tid,
-                            "media_type": media_type,
-                            "title": row["tmdb_title"],
-                            "year": int(row["release_year"]) if pd.notna(row.get("release_year")) else None,
-                            "vote_average": row.get("vote_average"),
-                            "vote_count": int(row["vote_count"]) if pd.notna(row.get("vote_count")) else 0,
-                            "imdb_rating": float(row["imdb_rating"]) if pd.notna(row.get("imdb_rating")) else None,
-                            "rt_tomatometer": float(row["rt_tomatometer"]) if pd.notna(row.get("rt_tomatometer")) else None,
-                            "metacritic_score": float(row["metacritic_score"]) if pd.notna(row.get("metacritic_score")) else None,
-                            "awards_text": row.get("awards_text") or "",
-                            "original_language": row.get("original_language") or "",
-                            "genres": list(row.get("genres") or []),
-                            "directors": list(row.get("directors") or []),
-                            "pred_rating": float(row["pred_rating"]),
-                            "tv_percentile": float(row["tv_percentile"]) if "tv_percentile" in scored.columns and pd.notna(row.get("tv_percentile")) else None,
-                            "p_elite": float(row["p_elite"]),
-                            "composite_score": float(row["composite_score"]),
-                            "top_drivers": row.get("top_drivers") or "",
-                            "because_you_loved": row.get("because_you_loved") or "",
-                            "overview": (row.get("overview") or "")[:180],
-                            "poster_url": f"https://image.tmdb.org/t/p/w185{poster}" if poster else None,
-                        }
-                    )
-                return results
+                    try:
+                        scored = _score_candidates(
+                            hyd_df,
+                            emb,
+                            bundle["reg"],
+                            bundle["clf"],
+                            reception_embeddings=rec_emb,
+                            probe_scores=probes,
+                            custom_labels=build_driver_labels(cfg, mode=active_mode),
+                            settings=cfg,
+                            mode=active_mode,
+                        )
+                    except Exception:
+                        if active_mode != "standard":
+                            std_bundle = _get_ml_bundle("standard")
+                            if std_bundle is not None:
+                                active_mode = "standard"
+                                scored = _score_candidates(
+                                    hyd_df,
+                                    emb,
+                                    std_bundle["reg"],
+                                    std_bundle["clf"],
+                                    custom_labels=build_driver_labels(cfg, mode="standard"),
+                                    settings=cfg,
+                                    mode="standard",
+                                )
+                            else:
+                                raise
+                        else:
+                            raise
+
+                    if media_type == "tv" and not scored.empty:
+                        scored["tv_percentile"] = np.round(
+                            scored["composite_score"].rank(pct=True, method="average") * 100.0, 1
+                        )
+                    if bundle.get("ratings_df") is not None and bundle.get("ratings_emb") is not None:
+                        id_to_pos = {int(tid): i for i, tid in enumerate(hyd_df["tmdb_id"].tolist())}
+                        aligned_emb = np.vstack([emb[id_to_pos[int(tid)]] for tid in scored["tmdb_id"].tolist()])
+                        scored["because_you_loved"] = compute_because_you_loved(
+                            aligned_emb, bundle["ratings_df"], bundle["ratings_emb"], top_k=2
+                        )
+                    else:
+                        scored["because_you_loved"] = ""
+
+                    results: list[dict[str, Any]] = []
+                    for _, row in scored.iterrows():
+                        tid = int(row["tmdb_id"])
+                        raw = raw_by_id.get(tid, {})
+                        poster = raw.get("poster_path")
+                        results.append(
+                            {
+                                "tmdb_id": tid,
+                                "media_type": media_type,
+                                "imdb_id": row.get("imdb_id") or "",
+                                "runtime_min": float(row["runtime_min"]) if pd.notna(row.get("runtime_min")) else None,
+                                "title": row["tmdb_title"],
+                                "year": int(row["release_year"]) if pd.notna(row.get("release_year")) else None,
+                                "vote_average": float(row["vote_average"]) if pd.notna(row.get("vote_average")) else None,
+                                "vote_count": int(row["vote_count"]) if pd.notna(row.get("vote_count")) else 0,
+                                "imdb_rating": float(row["imdb_rating"]) if pd.notna(row.get("imdb_rating")) else None,
+                                "rt_tomatometer": float(row["rt_tomatometer"]) if pd.notna(row.get("rt_tomatometer")) else None,
+                                "metacritic_score": float(row["metacritic_score"]) if pd.notna(row.get("metacritic_score")) else None,
+                                "awards_text": row.get("awards_text") or "",
+                                "original_language": row.get("original_language") or "",
+                                "genres": list(row.get("genres") or []),
+                                "directors": list(row.get("directors") or []),
+                                "pred_rating": float(row["pred_rating"]),
+                                "tv_percentile": float(row["tv_percentile"]) if "tv_percentile" in scored.columns and pd.notna(row.get("tv_percentile")) else None,
+                                "p_elite": float(row["p_elite"]),
+                                "composite_score": float(row["composite_score"]),
+                                "top_drivers": row.get("top_drivers") or "",
+                                "because_you_loved": row.get("because_you_loved") or "",
+                                "overview": (row.get("overview") or "")[:180],
+                                "poster_url": f"https://image.tmdb.org/t/p/w185{poster}" if poster else None,
+                            }
+                        )
+                    return enrich_table_rows(results, cfg, default_media_type=media_type)
+            except Exception:
+                pass
 
         genre_map = {
             g["id"]: g["name"] for g in api_tmdb_genres().get(media_type, [])
@@ -788,7 +946,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     ),
                 }
             )
-        return results_fallback
+        return enrich_table_rows(results_fallback, cfg, default_media_type=media_type)
 
     @app.get("/api/tmdb/search")
     def api_tmdb_search(
@@ -822,7 +980,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     ),
                 }
             )
-        return results
+        return enrich_table_rows(results, cfg)
 
     @app.post("/api/rate")
     def api_rate(req: RateRequest) -> dict[str, Any]:
@@ -1082,14 +1240,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         if query and query.strip():
             if "st" not in _ML_CACHE:
-                from sentence_transformers import SentenceTransformer
-
-                try:
-                    _ML_CACHE["st"] = SentenceTransformer(
-                        cfg.embedding_model, device=_detect_device(), local_files_only=True
-                    )
-                except Exception:
-                    _ML_CACHE["st"] = SentenceTransformer(cfg.embedding_model, device=_detect_device())
+                _ML_CACHE["st"] = _get_sentence_transformer(cfg.embedding_model)
             st = _ML_CACHE["st"]
             q_vec = st.encode([query.strip()], normalize_embeddings=True, show_progress_bar=False)[0].astype(np.float32)
             sims = emb @ q_vec
@@ -1098,6 +1249,57 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return {"mode": "query", "query": query.strip(), "neighbors": neighbors}
 
         raise HTTPException(status_code=400, detail="Provide either tmdb_id or query")
+
+    @app.get("/api/title/{media_type}/{tmdb_id}")
+    def api_title_detail(
+        media_type: str = FastPath(..., pattern="^(movie|tv)$"),
+        tmdb_id: int = FastPath(..., ge=1),
+        model_mode: str = Query("standard", pattern="^(standard|datadriven)$"),
+    ) -> dict[str, Any]:
+        return get_title_detail(
+            cfg,
+            media_type=media_type,
+            tmdb_id=tmdb_id,
+            model_mode=model_mode,
+            bundle_loader=_get_ml_bundle,
+        )
+
+    @app.get("/api/title/{media_type}/{tmdb_id}/trailer")
+    def api_title_trailer(
+        media_type: str = FastPath(..., pattern="^(movie|tv)$"),
+        tmdb_id: int = FastPath(..., ge=1),
+    ) -> dict[str, Any]:
+        return get_title_trailer(cfg, media_type=media_type, tmdb_id=tmdb_id)
+
+    @app.get("/api/go/{provider}")
+    def api_go_external(
+        provider: str = FastPath(..., pattern="^(imdb|rt|metacritic|tmdb|letterboxd|wikipedia)$"),
+        tmdb_id: int | None = Query(None),
+        media_type: str = Query("movie", pattern="^(movie|tv)$"),
+        imdb_id: str = Query(""),
+        title: str = Query(""),
+        letterboxd_uri: str = Query(""),
+    ) -> RedirectResponse:
+        target = resolve_external_link(
+            cfg,
+            provider,
+            tmdb_id=tmdb_id,
+            media_type=media_type,
+            imdb_id=imdb_id,
+            title=title,
+            letterboxd_uri=letterboxd_uri,
+            allow_network=True,
+        )
+        return RedirectResponse(url=target, status_code=302)
+
+    @app.get("/api/rated")
+    def api_rated() -> dict[str, Any]:
+        return get_rated_library(cfg)
+
+    @app.post("/api/mood-rank")
+    def api_mood_rank(req: MoodRankRequest) -> dict[str, Any]:
+        scores = rank_by_mood(cfg, req.mood, req.items)
+        return {"mood": req.mood, "scores": scores}
 
     return app
 

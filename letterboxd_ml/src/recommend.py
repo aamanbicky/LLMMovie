@@ -566,6 +566,9 @@ def score_watchlist(
         "genres",
         "directors",
         "original_language",
+        "runtime_min",
+        "imdb_id",
+        "poster_path",
         "top_drivers",
         "Letterboxd URI",
     ]
@@ -685,6 +688,9 @@ def discover_and_score_movies(
         "genres",
         "directors",
         "original_language",
+        "runtime_min",
+        "imdb_id",
+        "poster_path",
         "top_drivers",
     ]
     ranked[[c for c in export_cols if c in ranked.columns]].to_csv(
@@ -815,6 +821,9 @@ def discover_and_score_series(
         "genres",
         "directors",
         "original_language",
+        "runtime_min",
+        "imdb_id",
+        "poster_path",
         "top_drivers",
     ]
     ranked[[c for c in export_cols if c in ranked.columns]].to_csv(
@@ -1074,6 +1083,9 @@ def discover_and_score_hidden_gems(
         "genres",
         "directors",
         "original_language",
+        "runtime_min",
+        "imdb_id",
+        "poster_path",
         "because_you_loved",
         "top_drivers",
     ]

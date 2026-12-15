@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Letterboxd Taste ML & Recommender</title>
+  <link rel="stylesheet" href="/static/enhancements.css" />
   <style>
     :root {
       --bg: #0d1117;
@@ -183,35 +184,51 @@
     <div class="brand">
       <h1>🎬 Letterboxd Taste ML</h1>
       <span id="hdr-model" class="pill accent">Loading...</span>
+      <span id="hdr-demo-badge" class="pill accent" style="display:none">🔒 Read-Only Demo</span>
       <span id="hdr-changes" class="pill">0 changes since last update</span>
       <span id="hdr-retrain-badge" class="pill">Idle</span>
     </div>
     <div class="header-actions">
-      <div class="seg-group" title="Switch recommendations between the Standard 8-probe model and the Pure Data-Driven Taste Vectors add-on">
+      <div class="seg-group" title="Switch recommendations between Standard and Data-Driven [V]">
         <button id="model-btn-standard" class="seg-btn active" onclick="setModelMode('standard')">Standard Model</button>
-        <button id="model-btn-datadriven" class="seg-btn gems" onclick="setModelMode('datadriven')">🧠 Data-Driven Add-On</button>
+        <button id="model-btn-datadriven" class="seg-btn gems" onclick="setModelMode('datadriven')">🧠 Data-Driven Add-On <kbd class="kbd">V</kbd></button>
       </div>
-      <button onclick="switchTab('add')">+ Search / Upload</button>
+      <button onclick="switchTab('add')">+ Search / Upload <kbd class="kbd">5</kbd></button>
       <button id="btn-retrain-top" class="primary" onclick="triggerRetrain(false)">↻ Retrain & Update ML</button>
     </div>
   </header>
 
   <nav class="tabs">
-    <button class="tab active" data-tab="watchlist" onclick="switchTab('watchlist')">Watchlist (<span id="cnt-watchlist">0</span>)</button>
-    <button class="tab" data-tab="movies" onclick="switchTab('movies')">Movies (<span id="cnt-movies">0</span>)</button>
-    <button class="tab" data-tab="series" onclick="switchTab('series')">TV Series (<span id="cnt-series">0</span>)</button>
-    <button class="tab" data-tab="add" onclick="switchTab('add')">Add Data & Retrain</button>
-    <button class="tab" data-tab="tastelab" onclick="switchTab('tastelab')">🧠 Taste Lab & Probes</button>
-    <button class="tab" data-tab="diagnostics" onclick="switchTab('diagnostics')">Model & Diagnostics</button>
-    <button class="tab" data-tab="embeddings" onclick="switchTab('embeddings')">🌌 Embedding Space</button>
+    <button class="tab active" data-tab="watchlist" onclick="switchTab('watchlist')">Watchlist (<span id="cnt-watchlist">0</span>) <kbd class="kbd">1</kbd></button>
+    <button class="tab" data-tab="movies" onclick="switchTab('movies')">Movies (<span id="cnt-movies">0</span>) <kbd class="kbd">2</kbd></button>
+    <button class="tab" data-tab="series" onclick="switchTab('series')">TV Series (<span id="cnt-series">0</span>) <kbd class="kbd">3</kbd></button>
+    <button class="tab" data-tab="rated" onclick="switchTab('rated')">⭐ My Rated Films (<span id="cnt-rated">0</span>) <kbd class="kbd">4</kbd></button>
+    <button class="tab" data-tab="add" onclick="switchTab('add')">Add Data & Retrain <kbd class="kbd">5</kbd></button>
+    <button class="tab" data-tab="tastelab" onclick="switchTab('tastelab')">🧠 Taste Lab & Probes <kbd class="kbd">6</kbd></button>
+    <button class="tab" data-tab="diagnostics" onclick="switchTab('diagnostics')">Model & Diagnostics <kbd class="kbd">7</kbd></button>
+    <button class="tab" data-tab="embeddings" onclick="switchTab('embeddings')">🌌 Embedding Space <kbd class="kbd">8</kbd></button>
   </nav>
 
   <main>
     <!-- WATCHLIST -->
     <section id="panel-watchlist" class="panel active">
       <div class="controls">
-        <input id="wl-search" class="search-grow" type="search" placeholder="Search watchlist by title, director, genre..." oninput="renderTable('watchlist')" />
+        <input id="wl-search" class="search-grow" type="search" placeholder="[/] Search watchlist by title, director, genre..." oninput="renderTable('watchlist')" />
         <select id="wl-genre" onchange="renderTable('watchlist')"><option value="">All Genres</option></select>
+        <select id="wl-runtime" onchange="renderTable('watchlist')">
+          <option value="">Any Length</option>
+          <option value="short">Short (≤ 100m)</option>
+          <option value="medium">Medium (100–130m)</option>
+          <option value="long">Long (> 130m)</option>
+        </select>
+        <select id="wl-decade" onchange="renderTable('watchlist')">
+          <option value="">Any Era</option>
+          <option value="2020s">2020s</option>
+          <option value="2010s">2010s</option>
+          <option value="2000s">2000s</option>
+          <option value="1990s">1990s</option>
+          <option value="classic">Pre-1990</option>
+        </select>
         <select id="wl-source" onchange="renderTable('watchlist')">
           <option value="all">Source: All</option>
           <option value="letterboxd">Letterboxd Export</option>
@@ -226,7 +243,17 @@
           <option value="metacritic_score">Sort: Metacritic</option>
           <option value="vote_average">Sort: TMDB ★</option>
         </select>
+        <button type="button" onclick="pickRandomForMe('watchlist')" title="Pick a random top match from your current filter [R]">🎲 Pick For Me <kbd class="kbd">R</kbd></button>
         <a class="btn" href="/api/watchlist/export.csv" download>⬇ Export App CSV</a>
+      </div>
+      <div class="mood-bar">
+        <div class="mood-row">
+          <input id="wl-mood-input" class="search-grow" type="search" placeholder="[M] Mood search on Watchlist (e.g. 'slow-burn rainy mystery', 'witty dialogue')..." onkeydown="if(event.key==='Enter') applyMoodRank('watchlist')" />
+          <button type="button" class="primary" onclick="applyMoodRank('watchlist')">✨ Mood Match</button>
+          <button type="button" id="wl-mood-clear" style="display:none" onclick="clearMoodRank('watchlist')">Clear Mood</button>
+          <span id="wl-mood-status" class="pill" style="display:none"></span>
+        </div>
+        <div id="wl-mood-chips" class="mood-chips"></div>
       </div>
       <div class="table-wrap">
         <table>
@@ -244,17 +271,31 @@
     <section id="panel-movies" class="panel">
       <div class="controls">
         <div class="seg-group">
-          <button id="mv-mode-acclaimed" class="seg-btn active" onclick="setMode('movies','acclaimed')">Acclaimed (<span id="cnt-mv-acc">0</span>)</button>
-          <button id="mv-mode-gems" class="seg-btn gems" onclick="setMode('movies','gems')">💎 Hidden Gems (<span id="cnt-mv-gems">0</span>)</button>
-          <button id="mv-mode-tmdb" class="seg-btn tmdb" onclick="setMode('movies','tmdb')">🔍 TMDB Genre Search</button>
+          <button id="mv-mode-acclaimed" class="seg-btn active" onclick="setMode('movies','acclaimed')">Acclaimed (<span id="cnt-mv-acc">0</span>) <kbd class="kbd">A</kbd></button>
+          <button id="mv-mode-gems" class="seg-btn gems" onclick="setMode('movies','gems')">💎 Hidden Gems (<span id="cnt-mv-gems">0</span>) <kbd class="kbd">G</kbd></button>
+          <button id="mv-mode-tmdb" class="seg-btn tmdb" onclick="setMode('movies','tmdb')">🔍 TMDB Genre Search <kbd class="kbd">T</kbd></button>
         </div>
         <div id="mv-votes-wrap" class="slider-wrap" style="display:none">
           <span>Max votes: <strong id="mv-max-votes-val">2000</strong></span>
           <input id="mv-max-votes" type="range" min="200" max="2000" step="100" value="2000" oninput="document.getElementById('mv-max-votes-val').textContent=this.value;renderTable('movies')" />
         </div>
-        <input id="mv-search" class="search-grow" type="search" placeholder="Filter list by title, director, genre..." oninput="renderTable('movies')" />
+        <input id="mv-search" class="search-grow" type="search" placeholder="[/] Filter list by title, director, genre..." oninput="renderTable('movies')" />
         <select id="mv-genre" onchange="renderTable('movies')"><option value="">All Genres</option></select>
         <select id="mv-lang" onchange="renderTable('movies')"><option value="">All Languages</option></select>
+        <select id="mv-runtime" onchange="renderTable('movies')">
+          <option value="">Any Length</option>
+          <option value="short">Short (≤ 100m)</option>
+          <option value="medium">Medium (100–130m)</option>
+          <option value="long">Long (> 130m)</option>
+        </select>
+        <select id="mv-decade" onchange="renderTable('movies')">
+          <option value="">Any Era</option>
+          <option value="2020s">2020s</option>
+          <option value="2010s">2010s</option>
+          <option value="2000s">2000s</option>
+          <option value="1990s">1990s</option>
+          <option value="classic">Pre-1990</option>
+        </select>
         <select id="mv-sort" onchange="renderTable('movies')">
           <option value="composite_score">Sort: Taste Match</option>
           <option value="pred_rating">Sort: Predicted ★</option>
@@ -264,6 +305,16 @@
           <option value="metacritic_score">Sort: Metacritic</option>
           <option value="vote_average">Sort: TMDB ★</option>
         </select>
+        <button type="button" onclick="pickRandomForMe('movies')" title="Pick a random top match from your current filter [R]">🎲 Pick For Me <kbd class="kbd">R</kbd></button>
+      </div>
+      <div class="mood-bar">
+        <div class="mood-row">
+          <input id="mv-mood-input" class="search-grow" type="search" placeholder="[M] Mood search on Movies (e.g. 'mind-bending sci-fi', 'atmospheric noir')..." onkeydown="if(event.key==='Enter') applyMoodRank('movies')" />
+          <button type="button" class="primary" onclick="applyMoodRank('movies')">✨ Mood Match</button>
+          <button type="button" id="mv-mood-clear" style="display:none" onclick="clearMoodRank('movies')">Clear Mood</button>
+          <span id="mv-mood-status" class="pill" style="display:none"></span>
+        </div>
+        <div id="mv-mood-chips" class="mood-chips"></div>
       </div>
 
       <div id="mv-tmdb-bar" class="genre-bar" style="display:none">
@@ -285,10 +336,10 @@
             <option value="2000">Hidden Gems (≤ 2,000 votes)</option>
             <option value="1000">Deep Gems (≤ 1,000 votes)</option>
           </select>
-          <button class="primary" onclick="discoverTMDB('movies', 1)">Search TMDB</button>
-          <button onclick="discoverTMDB('movies', Math.max(1, DISC_PAGE.movies - 1))">← Prev</button>
+          <button class="primary" onclick="discoverTMDB('movies', 1)">Search TMDB <kbd class="kbd">F</kbd></button>
+          <button onclick="discoverTMDB('movies', Math.max(1, DISC_PAGE.movies - 1))">← Prev <kbd class="kbd">[</kbd></button>
           <span id="mv-disc-page" class="pill">Page 1</span>
-          <button onclick="discoverTMDB('movies', DISC_PAGE.movies + 1)">Next →</button>
+          <button onclick="discoverTMDB('movies', DISC_PAGE.movies + 1)">Next → <kbd class="kbd">]</kbd></button>
         </div>
         <div id="mv-genre-chips" class="genre-chips"></div>
       </div>
@@ -305,17 +356,31 @@
     <section id="panel-series" class="panel">
       <div class="controls">
         <div class="seg-group">
-          <button id="tv-mode-acclaimed" class="seg-btn active" onclick="setMode('series','acclaimed')">Acclaimed (<span id="cnt-tv-acc">0</span>)</button>
-          <button id="tv-mode-gems" class="seg-btn gems" onclick="setMode('series','gems')">💎 Hidden Gems (<span id="cnt-tv-gems">0</span>)</button>
-          <button id="tv-mode-tmdb" class="seg-btn tmdb" onclick="setMode('series','tmdb')">🔍 TMDB Genre Search</button>
+          <button id="tv-mode-acclaimed" class="seg-btn active" onclick="setMode('series','acclaimed')">Acclaimed (<span id="cnt-tv-acc">0</span>) <kbd class="kbd">A</kbd></button>
+          <button id="tv-mode-gems" class="seg-btn gems" onclick="setMode('series','gems')">💎 Hidden Gems (<span id="cnt-tv-gems">0</span>) <kbd class="kbd">G</kbd></button>
+          <button id="tv-mode-tmdb" class="seg-btn tmdb" onclick="setMode('series','tmdb')">🔍 TMDB Genre Search <kbd class="kbd">T</kbd></button>
         </div>
         <div id="tv-votes-wrap" class="slider-wrap" style="display:none">
           <span>Max votes: <strong id="tv-max-votes-val">2000</strong></span>
           <input id="tv-max-votes" type="range" min="200" max="2000" step="100" value="2000" oninput="document.getElementById('tv-max-votes-val').textContent=this.value;renderTable('series')" />
         </div>
-        <input id="tv-search" class="search-grow" type="search" placeholder="Filter list by title, creator, genre..." oninput="renderTable('series')" />
+        <input id="tv-search" class="search-grow" type="search" placeholder="[/] Filter list by title, creator, genre..." oninput="renderTable('series')" />
         <select id="tv-genre" onchange="renderTable('series')"><option value="">All Genres</option></select>
         <select id="tv-lang" onchange="renderTable('series')"><option value="">All Languages</option></select>
+        <select id="tv-runtime" onchange="renderTable('series')">
+          <option value="">Any Ep Length</option>
+          <option value="short">≤ 45m / short</option>
+          <option value="medium">45–65m</option>
+          <option value="long">> 65m</option>
+        </select>
+        <select id="tv-decade" onchange="renderTable('series')">
+          <option value="">Any Era</option>
+          <option value="2020s">2020s</option>
+          <option value="2010s">2010s</option>
+          <option value="2000s">2000s</option>
+          <option value="1990s">1990s</option>
+          <option value="classic">Pre-1990</option>
+        </select>
         <select id="tv-sort" onchange="renderTable('series')">
           <option value="composite_score">Sort: Taste Match</option>
           <option value="pred_rating">Sort: Predicted ★</option>
@@ -325,6 +390,16 @@
           <option value="metacritic_score">Sort: Metacritic</option>
           <option value="vote_average">Sort: TMDB ★</option>
         </select>
+        <button type="button" onclick="pickRandomForMe('series')" title="Pick a random top series from your current filter [R]">🎲 Pick For Me <kbd class="kbd">R</kbd></button>
+      </div>
+      <div class="mood-bar">
+        <div class="mood-row">
+          <input id="tv-mood-input" class="search-grow" type="search" placeholder="[M] Mood search on TV Series (e.g. 'dark crime procedural', 'cerebral sci-fi')..." onkeydown="if(event.key==='Enter') applyMoodRank('series')" />
+          <button type="button" class="primary" onclick="applyMoodRank('series')">✨ Mood Match</button>
+          <button type="button" id="tv-mood-clear" style="display:none" onclick="clearMoodRank('series')">Clear Mood</button>
+          <span id="tv-mood-status" class="pill" style="display:none"></span>
+        </div>
+        <div id="tv-mood-chips" class="mood-chips"></div>
       </div>
 
       <div id="tv-tmdb-bar" class="genre-bar" style="display:none">
@@ -346,10 +421,10 @@
             <option value="2000">Hidden Gems (≤ 2,000 votes)</option>
             <option value="1000">Deep Gems (≤ 1,000 votes)</option>
           </select>
-          <button class="primary" onclick="discoverTMDB('series', 1)">Search TMDB</button>
-          <button onclick="discoverTMDB('series', Math.max(1, DISC_PAGE.series - 1))">← Prev</button>
+          <button class="primary" onclick="discoverTMDB('series', 1)">Search TMDB <kbd class="kbd">F</kbd></button>
+          <button onclick="discoverTMDB('series', Math.max(1, DISC_PAGE.series - 1))">← Prev <kbd class="kbd">[</kbd></button>
           <span id="tv-disc-page" class="pill">Page 1</span>
-          <button onclick="discoverTMDB('series', DISC_PAGE.series + 1)">Next →</button>
+          <button onclick="discoverTMDB('series', DISC_PAGE.series + 1)">Next → <kbd class="kbd">]</kbd></button>
         </div>
         <div id="tv-genre-chips" class="genre-chips"></div>
       </div>
@@ -362,6 +437,48 @@
       </div>
     </section>
 
+    <!-- MY RATED FILMS LIBRARY -->
+    <section id="panel-rated" class="panel">
+      <div id="rated-stats-box"></div>
+        <div class="controls">
+        <input id="rt-search" class="search-grow" type="search" placeholder="[/] Search your rated films by title, director, genre..." oninput="renderRatedTable()" />
+        <select id="rt-tier" onchange="renderRatedTable()">
+          <option value="all">All Ratings</option>
+          <option value="5">5.0 ★ Masterpieces</option>
+          <option value="4.5">4.5 ★+ Elite</option>
+          <option value="4">4.0 ★+ Loved</option>
+          <option value="liked">♥ Liked Only</option>
+          <option value="low">≤ 2.5 ★ Disliked</option>
+        </select>
+        <select id="rt-genre" onchange="renderRatedTable()"><option value="">All Genres</option></select>
+        <select id="rt-decade" onchange="renderRatedTable()">
+          <option value="">Any Era</option>
+          <option value="2020s">2020s</option>
+          <option value="2010s">2010s</option>
+          <option value="2000s">2000s</option>
+          <option value="1990s">1990s</option>
+          <option value="classic">Pre-1990</option>
+        </select>
+        <select id="rt-sort" onchange="renderRatedTable()">
+          <option value="date">Sort: Recently Rated</option>
+          <option value="rating">Sort: Your Rating ★</option>
+          <option value="imdb_rating">Sort: IMDb ★</option>
+          <option value="rt_tomatometer">Sort: Rotten Tomatoes %</option>
+          <option value="year">Sort: Release Year</option>
+        </select>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th><th>Title</th><th>Year</th><th>Your ★</th><th>External Ratings</th><th>Genres & Directors</th><th>Rated Date</th><th>Trailer</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-rated"></tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- ADD DATA & RETRAIN -->
     <section id="panel-add" class="panel">
       <div class="grid-2">
@@ -369,7 +486,7 @@
           <h2 style="margin-top:0">Search TMDB by Title & Rate or Watchlist</h2>
           <p class="muted" style="font-size:0.86rem">Ratings go to <code>data/user_ratings.csv</code> and watchlist picks to <code>data/user_watchlist.csv</code>—kept separate from your Letterboxd export.</p>
           <div class="controls">
-            <input id="tmdb-q" class="search-grow" type="search" placeholder="Search movie or TV show (e.g. Dune, Severance)..." onkeydown="if(event.key==='Enter') searchTMDB()" />
+            <input id="tmdb-q" class="search-grow" type="search" placeholder="[/] Search movie or TV show (e.g. Dune, Severance)..." onkeydown="if(event.key==='Enter') searchTMDB()" />
             <select id="tmdb-type">
               <option value="multi">Movies & TV</option>
               <option value="movie">Movies Only</option>
@@ -564,6 +681,43 @@
     </section>
   </main>
 
+  <!-- TITLE DETAIL MODAL -->
+  <div id="detail-modal" class="modal-backdrop" onclick="if(event.target===this) closeTitleDetail()">
+    <div class="detail-dialog" role="dialog" aria-modal="true">
+      <div class="detail-topbar">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          <button type="button" id="modal-back-btn" style="display:none;padding:4px 10px;font-size:0.8rem" onclick="goBackTitleDetail()">← Back <kbd class="kbd">←</kbd></button>
+          <strong id="modal-crumb" style="font-size:0.92rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Title Details</strong>
+        </div>
+        <button type="button" style="padding:4px 10px" onclick="closeTitleDetail()">✕ Close <kbd class="kbd">Esc</kbd></button>
+      </div>
+      <div id="detail-modal-content"></div>
+    </div>
+  </div>
+
+  <!-- INLINE TRAILER LIGHTBOX -->
+  <div id="trailer-lightbox" class="lightbox-backdrop" onclick="if(event.target===this) closeTrailerLightbox()">
+    <div class="lightbox-dialog" role="dialog" aria-modal="true">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px">
+        <strong id="lb-title" style="font-size:1rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Trailer</strong>
+        <button type="button" style="padding:4px 10px" onclick="closeTrailerLightbox()">✕ Close <kbd class="kbd">Esc</kbd></button>
+      </div>
+      <div id="lb-body"></div>
+    </div>
+  </div>
+
+  <!-- KEYPAD NAVIGATION LEGEND -->
+  <div class="kbd-legend" aria-label="Keyboard shortcuts">
+    <span><kbd class="kbd">J</kbd>/<kbd class="kbd">K</kbd> or <kbd class="kbd">↓</kbd>/<kbd class="kbd">↑</kbd> Row</span>
+    <span><kbd class="kbd">Enter</kbd>/<kbd class="kbd">O</kbd> Details</span>
+    <span><kbd class="kbd">P</kbd> Trailer</span>
+    <span><kbd class="kbd">W</kbd> Watchlist</span>
+    <span><kbd class="kbd">H</kbd> Rate</span>
+    <span><kbd class="kbd">X</kbd> Dismiss</span>
+    <span><kbd class="kbd">/</kbd> Search</span>
+    <span><kbd class="kbd">Esc</kbd> Unfocus/Close</span>
+  </div>
+
   <!-- ANCHORED POPUP RATE METER -->
   <div id="rate-popover" class="rate-popover">
     <div style="display:flex;justify-content:space-between;align-items:center">
@@ -581,12 +735,14 @@
     <button id="toast-undo" style="display:none;padding:4px 10px;font-size:0.78rem" onclick="runUndo()">Undo</button>
   </div>
 
+  <script src="/static/enhancements.js"></script>
   <script>
-    const DATA = { watchlist: [], movies: [], series: [], movies_tmdb: [], series_tmdb: [], overview: null };
+    const DATA = { watchlist: [], movies: [], series: [], movies_tmdb: [], series_tmdb: [], rated: [], ratedStats: {}, overview: null };
     const MODE = { movies: "acclaimed", series: "acclaimed" };
     const SELECTED_GENRES = { movies: new Set(), series: new Set() };
     const DISC_PAGE = { movies: 1, series: 1 };
     let MODEL_MODE = "standard";
+    let DEMO_READONLY = false;
     let DATADRIVEN_READY = false;
     let SWITCH_TO_DD_ON_DONE = false;
     let PROBES_LIST = [];
@@ -619,6 +775,9 @@
       closePopover();
       document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
       document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === `panel-${name}`));
+      if (name === "rated") {
+        loadRatedLibrary();
+      }
       if (name === "embeddings" && !EMB_STATE.loaded) {
         loadEmbeddingMap();
       }
@@ -667,9 +826,9 @@
       const btnDd = document.getElementById("model-btn-datadriven");
       btnStd.classList.toggle("active", MODEL_MODE === "standard");
       btnDd.classList.toggle("active", MODEL_MODE === "datadriven");
-      btnDd.textContent = DATADRIVEN_READY
-        ? (MODEL_MODE === "datadriven" ? "🧠 Data-Driven (Active)" : "🧠 Data-Driven Add-On")
-        : "🧠 Data-Driven (Setup)";
+      btnDd.innerHTML = DATADRIVEN_READY
+        ? (MODEL_MODE === "datadriven" ? '🧠 Data-Driven (Active) <kbd class="kbd">V</kbd>' : '🧠 Data-Driven Add-On <kbd class="kbd">V</kbd>')
+        : '🧠 Data-Driven (Setup) <kbd class="kbd">V</kbd>';
       const toggleBtn = document.getElementById("btn-dd-toggle-view");
       if (toggleBtn) {
         toggleBtn.disabled = !DATADRIVEN_READY;
@@ -687,11 +846,13 @@
       }
       MODEL_MODE = nextMode;
       updateModelModeUI();
+      const hadMvTmdb = DATA.movies_tmdb.length > 0;
+      const hadTvTmdb = DATA.series_tmdb.length > 0;
       DATA.movies_tmdb = [];
       DATA.series_tmdb = [];
       await loadAll();
-      if (MODE.movies === "tmdb") await discoverTMDB("movies", DISC_PAGE.movies || 1);
-      if (MODE.series === "tmdb") await discoverTMDB("series", DISC_PAGE.series || 1);
+      if (MODE.movies === "tmdb" && hadMvTmdb) await discoverTMDB("movies", DISC_PAGE.movies || 1);
+      if (MODE.series === "tmdb" && hadTvTmdb) await discoverTMDB("series", DISC_PAGE.series || 1);
       showToast(
         nextMode === "datadriven"
           ? "Switched to Pure Data-Driven Add-On recommendations!"
@@ -705,7 +866,9 @@
         fetch(`/api/error-audit?model_mode=${MODEL_MODE}`).then(r => r.json()),
       ]);
       DATA.overview = ov;
+      DEMO_READONLY = !!ov.demo_readonly;
       DATADRIVEN_READY = !!ov.datadriven_ready;
+      if (typeof applyDemoReadonlyUI === "function") applyDemoReadonlyUI();
       updateModelModeUI();
       const c = ov.counts || {};
       document.getElementById("cnt-watchlist").textContent = c.watchlist ?? DATA.watchlist.length;
@@ -729,7 +892,9 @@
         fetch(`/api/error-audit?model_mode=${MODEL_MODE}`).then(r => r.json()),
       ]);
       DATA.overview = ov;
+      DEMO_READONLY = !!ov.demo_readonly;
       DATADRIVEN_READY = !!ov.datadriven_ready;
+      if (typeof applyDemoReadonlyUI === "function") applyDemoReadonlyUI();
       updateModelModeUI();
       DATA.watchlist = wl;
       if (MODE.movies !== "tmdb") DATA.movies = mv;
@@ -782,14 +947,10 @@
       document.getElementById(`${prefix}-tmdb-bar`).style.display = mode === "tmdb" ? "block" : "none";
 
       if (mode === "tmdb") {
-        if (!DATA[`${kind}_tmdb`].length) {
-          await discoverTMDB(kind, 1);
-        } else {
-          document.getElementById(`cnt-${kind}`).textContent = DATA[`${kind}_tmdb`].length;
-          populateLangFilter(`${prefix}-lang`, DATA[`${kind}_tmdb`]);
-          populateGenreFilter(`${prefix}-genre`, DATA[`${kind}_tmdb`]);
-          renderTable(kind);
-        }
+        document.getElementById(`cnt-${kind}`).textContent = DATA[`${kind}_tmdb`].length;
+        populateLangFilter(`${prefix}-lang`, DATA[`${kind}_tmdb`]);
+        populateGenreFilter(`${prefix}-genre`, DATA[`${kind}_tmdb`]);
+        renderTable(kind);
         return;
       }
 
@@ -801,7 +962,13 @@
       renderTable(kind);
     }
 
+    const DISC_CTRL = { movies: null, series: null };
+
     async function discoverTMDB(kind, page = 1) {
+      if (DISC_CTRL[kind]) DISC_CTRL[kind].abort();
+      const ctrl = new AbortController();
+      DISC_CTRL[kind] = ctrl;
+
       DISC_PAGE[kind] = page;
       const prefix = kind === "movies" ? "mv" : "tv";
       const mtype = kind === "movies" ? "movie" : "tv";
@@ -813,20 +980,35 @@
       document.getElementById(`tbody-${kind}`).innerHTML =
         `<tr><td colspan="11" class="muted" style="padding:20px;text-align:center">Searching TMDB & scoring with your ML taste model...</td></tr>`;
 
-      let url = `/api/tmdb/discover?media_type=${mtype}&genres=${encodeURIComponent(genres)}&sort_by=${encodeURIComponent(sortBy)}&min_rating=${minRating}&page=${page}&model_mode=${MODEL_MODE}`;
+      let url = `/api/tmdb/discover?media_type=${mtype}&genres=${encodeURIComponent(genres)}&sort_by=${encodeURIComponent(sortBy)}&min_rating=${minRating}&page=${page}&limit=10&model_mode=${MODEL_MODE}`;
       if (maxVotes) url += `&max_votes=${maxVotes}`;
 
-      const items = await fetch(url).then(r => r.json());
-      DATA[`${kind}_tmdb`] = items.map(it => ({
-        ...it,
-        tmdb_title: it.title,
-        release_year: it.year,
-      }));
-      document.getElementById(`${prefix}-disc-page`).textContent = `Page ${page} (${items.length} unseen)`;
-      document.getElementById(`cnt-${kind}`).textContent = items.length;
-      populateLangFilter(`${prefix}-lang`, DATA[`${kind}_tmdb`]);
-      populateGenreFilter(`${prefix}-genre`, DATA[`${kind}_tmdb`]);
-      renderTable(kind);
+      try {
+        const res = await fetch(url, { signal: ctrl.signal });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        const items = await res.json();
+        if (!Array.isArray(items)) throw new Error("Unexpected response from TMDB search");
+        DATA[`${kind}_tmdb`] = items.map(it => ({
+          ...it,
+          tmdb_title: it.title,
+          release_year: it.year,
+        }));
+        document.getElementById(`${prefix}-disc-page`).textContent = `Page ${page} (${items.length} shown · max 10)`;
+        document.getElementById(`cnt-${kind}`).textContent = items.length;
+        populateLangFilter(`${prefix}-lang`, DATA[`${kind}_tmdb`]);
+        populateGenreFilter(`${prefix}-genre`, DATA[`${kind}_tmdb`]);
+        renderTable(kind);
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        document.getElementById(`tbody-${kind}`).innerHTML =
+          `<tr><td colspan="11" class="muted" style="padding:20px;text-align:center">TMDB search failed: ${esc(err.message || err)}. Click Search TMDB to try again.</td></tr>`;
+        showToast(`TMDB search failed: ${err.message || err}`);
+      } finally {
+        if (DISC_CTRL[kind] === ctrl) DISC_CTRL[kind] = null;
+      }
     }
 
     function populateGenreFilter(selectId, rows) {
@@ -847,17 +1029,54 @@
       if (langs.includes(current)) sel.value = current;
     }
 
-    function renderTable(kind) {
+    function getFilteredSortedRows(kind) {
       const prefix = kind === "watchlist" ? "wl" : (kind === "movies" ? "mv" : "tv");
       const q = document.getElementById(`${prefix}-search`).value.trim().toLowerCase();
       const sortKey = document.getElementById(`${prefix}-sort`).value;
       const lang = kind === "watchlist" ? "" : document.getElementById(`${prefix}-lang`).value;
       const genre = document.getElementById(`${prefix}-genre`).value;
+      const runtimeF = document.getElementById(`${prefix}-runtime`)?.value || "";
+      const decadeF = document.getElementById(`${prefix}-decade`)?.value || "";
       const sourceFilter = kind === "watchlist" ? document.getElementById("wl-source").value : "all";
+      const isGems = kind !== "watchlist" && MODE[kind] === "gems";
+      const maxVotes = isGems ? Number(document.getElementById(`${prefix}-max-votes`).value) : Infinity;
+
+      const effectiveSort = (isGems && sortKey === "composite_score") ? "gem_score" : sortKey;
+
+      let rows = getActiveRows(kind).filter(r => {
+        if (lang && r.original_language !== lang) return false;
+        if (genre && !(r.genres || []).includes(genre)) return false;
+        if (sourceFilter !== "all" && (r.source || "letterboxd") !== sourceFilter) return false;
+        if (isGems && (r.vote_count ?? 0) > maxVotes) return false;
+        if (!getRuntimeDecadePass(r, runtimeF, decadeF)) return false;
+        if (!q) return true;
+        const title = (r.Name || r.tmdb_title || "").toLowerCase();
+        const dirs = (r.directors || []).join(" ").toLowerCase();
+        const genresStr = (r.genres || []).join(" ").toLowerCase();
+        return title.includes(q) || dirs.includes(q) || genresStr.includes(q);
+      });
+
+      const moodMap = MOOD_SCORES[kind];
+      if (effectiveSort === "mood_blend" && moodMap) {
+        rows = [...rows].sort((a, b) => {
+          const ka = `${a.media_type || (kind === "series" ? "tv" : "movie")}:${a.tmdb_id}`;
+          const kb = `${b.media_type || (kind === "series" ? "tv" : "movie")}:${b.tmdb_id}`;
+          const ma = moodMap[ka] ?? -1;
+          const mb = moodMap[kb] ?? -1;
+          const ta = Math.max(0, Math.min(1, ((a.pred_rating ?? 3.5) - 2.0) / 3.0));
+          const tb = Math.max(0, Math.min(1, ((b.pred_rating ?? 3.5) - 2.0) / 3.0));
+          return (0.68 * mb + 0.32 * tb) - (0.68 * ma + 0.32 * ta);
+        });
+      } else {
+        rows = [...rows].sort((a, b) => (b[effectiveSort] ?? -999) - (a[effectiveSort] ?? -999));
+      }
+      return rows;
+    }
+
+    function renderTable(kind) {
       const isGems = kind !== "watchlist" && MODE[kind] === "gems";
       const isTmdbMode = kind !== "watchlist" && MODE[kind] === "tmdb";
       const showVotes = isGems || isTmdbMode;
-      const maxVotes = isGems ? Number(document.getElementById(`${prefix}-max-votes`).value) : Infinity;
 
       const showTvPctl = kind === "series" && (DATA.overview?.comparison?.n_tv_train ?? 0) < 100;
       if (kind !== "watchlist") {
@@ -873,29 +1092,20 @@
         </tr>`;
       }
 
-      const effectiveSort = (isGems && sortKey === "composite_score") ? "gem_score" : sortKey;
-
-      let rows = getActiveRows(kind).filter(r => {
-        if (lang && r.original_language !== lang) return false;
-        if (genre && !(r.genres || []).includes(genre)) return false;
-        if (sourceFilter !== "all" && (r.source || "letterboxd") !== sourceFilter) return false;
-        if (isGems && (r.vote_count ?? 0) > maxVotes) return false;
-        if (!q) return true;
-        const title = (r.Name || r.tmdb_title || "").toLowerCase();
-        const dirs = (r.directors || []).join(" ").toLowerCase();
-        const genresStr = (r.genres || []).join(" ").toLowerCase();
-        return title.includes(q) || dirs.includes(q) || genresStr.includes(q);
-      });
-
-      rows = [...rows].sort((a, b) => (b[effectiveSort] ?? -999) - (a[effectiveSort] ?? -999));
+      const rows = getFilteredSortedRows(kind);
+      const moodMap = MOOD_SCORES[kind];
 
       const tbody = document.getElementById(`tbody-${kind}`);
       tbody.innerHTML = rows.slice(0, 200).map((r, i) => {
         const title = r.Name || r.tmdb_title || "";
         const year = r.Year || r.release_year || "";
         const mtype = r.media_type || (kind === "series" ? "tv" : "movie");
+        const tid = r.tmdb_id ? Number(r.tmdb_id) : null;
         const genresHtml = (r.genres || []).slice(0, 3).map(g => `<span class="tag">${esc(g)}</span>`).join("");
         const srcBadge = (kind === "watchlist" && r.source === "app") ? `<span class="tag app">Added in app</span>` : "";
+        const rtBadge = r.runtime_min ? `<span class="muted" style="font-size:0.73rem;margin-left:5px">${Math.round(Number(r.runtime_min))}m</span>` : "";
+        const moodVal = (moodMap && tid) ? moodMap[`${mtype}:${tid}`] : null;
+        const moodBadge = moodVal != null ? `<span class="mood-badge" title="Semantic mood similarity">Mood ${(moodVal * 100).toFixed(0)}%</span>` : "";
         const dirsHtml = (r.directors || []).slice(0, 2).join(", ");
         const langCol = kind === "watchlist" ? "" : `<td><span class="tag">${esc((r.original_language || "").toUpperCase())}</span></td>`;
         const votesCol = showVotes ? `<td class="muted">${r.vote_count ? Number(r.vote_count).toLocaleString() : "-"}</td>` : "";
@@ -912,7 +1122,7 @@
           kind,
           name: title,
           year: year ? Number(year) : null,
-          tmdb_id: r.tmdb_id ? Number(r.tmdb_id) : null,
+          tmdb_id: tid,
           media_type: mtype,
           letterboxd_uri: r["Letterboxd URI"] || null,
           source: r.source || "letterboxd",
@@ -926,37 +1136,41 @@
           top_drivers: r.top_drivers || "",
         })).replace(/'/g, "%27");
 
-        const wlBtn = kind === "watchlist"
-          ? `<button class="icon-btn wl saved" title="In Watchlist" disabled>🔖</button>`
-          : `<button class="icon-btn wl" title="Add to Watchlist" onclick="addWatchlist(this, JSON.parse(decodeURIComponent('${payload}')))">🔖</button>`;
+        const titleHtml = tid
+          ? `<button type="button" class="title-link" onclick="openTitleDetail(${jsArg(mtype)}, ${tid}, ${jsArg(title)})">${esc(title)}</button>`
+          : `<strong>${esc(title)}</strong>`;
 
-        const ratingParts = [];
-        if (r.imdb_rating != null) ratingParts.push(`<span class="tag" title="IMDb">IMDb ${Number(r.imdb_rating).toFixed(1)}</span>`);
-        if (r.rt_tomatometer != null) ratingParts.push(`<span class="tag" title="Rotten Tomatoes">RT ${Math.round(Number(r.rt_tomatometer))}%</span>`);
-        if (r.metacritic_score != null) ratingParts.push(`<span class="tag" title="Metacritic">MC ${Math.round(Number(r.metacritic_score))}</span>`);
-        if (r.vote_average != null) ratingParts.push(`<span class="muted" style="font-size:0.75rem" title="TMDB">TMDB ${Number(r.vote_average).toFixed(1)}</span>`);
-        const ratingsHtml = ratingParts.length ? ratingParts.join(" ") : "-";
+        const playBtn = tid
+          ? `<button type="button" class="icon-btn play" title="Play Trailer" onclick="openTrailerLightbox(${jsArg(mtype)}, ${tid}, ${jsArg(title)})">▶</button>`
+          : "";
+
+        const wlBtn = kind === "watchlist"
+          ? `<button type="button" class="icon-btn wl saved" title="In Watchlist" disabled>🔖</button>`
+          : `<button type="button" class="icon-btn wl" title="${DEMO_READONLY ? "Disabled in Read-Only Demo" : "Add to Watchlist"}" ${DEMO_READONLY ? "disabled" : ""} onclick="addWatchlist(this, JSON.parse(decodeURIComponent('${payload}')))">🔖</button>`;
+
+        const ratingsHtml = buildRatingLinksHtml(r, mtype);
 
         return `<tr>
           <td class="muted">${i + 1}</td>
-          <td><strong>${esc(title)}</strong> ${srcBadge}</td>
+          <td>${titleHtml}${rtBadge}${moodBadge} ${srcBadge}</td>
           <td>${esc(year)}</td>
           ${langCol}
           <td><span class="score-badge" ${predTitle}>${predStr}</span></td>
           <td><span class="elite-badge">${eliteStr}</span></td>
-          <td style="min-width:130px">${ratingsHtml}</td>
+          <td style="min-width:165px">${ratingsHtml}</td>
           ${votesCol}
           <td>${genresHtml}<div class="muted" style="font-size:0.78rem">${esc(dirsHtml)}</div></td>
           <td class="drivers">${esc(reasonText)}</td>
           <td>
             <div class="action-group">
-              <button class="icon-btn reject" title="${kind === 'watchlist' ? 'Remove / Hide' : 'Not Interested'}" onclick="dismissRow(this, JSON.parse(decodeURIComponent('${payload}')))">✕</button>
+              ${playBtn}
+              <button type="button" class="icon-btn reject" title="${DEMO_READONLY ? "Disabled in Read-Only Demo" : (kind === 'watchlist' ? 'Remove / Hide' : 'Not Interested')}" ${DEMO_READONLY ? "disabled" : ""} onclick="dismissRow(this, JSON.parse(decodeURIComponent('${payload}')))">✕</button>
               ${wlBtn}
-              <button class="icon-btn like" title="Rate ★" onclick="openPopover(this, JSON.parse(decodeURIComponent('${payload}')))">♥</button>
+              <button type="button" class="icon-btn like" title="${DEMO_READONLY ? "Disabled in Read-Only Demo" : "Rate ★"}" ${DEMO_READONLY ? "disabled" : ""} onclick="openPopover(this, JSON.parse(decodeURIComponent('${payload}')))">♥</button>
             </div>
           </td>
         </tr>`;
-      }).join("") || `<tr><td colspan="11" class="muted" style="padding:18px;text-align:center">No titles match these filters.</td></tr>`;
+      }).join("") || `<tr><td colspan="11" class="muted" style="padding:18px;text-align:center">${(isTmdbMode && !getActiveRows(kind).length) ? "Select genres or filters above, then click <strong>Search TMDB</strong>." : "No titles match these filters."}</td></tr>`;
     }
 
     function removeVisualItem(btn, kind, item) {
@@ -1080,6 +1294,7 @@
       const data = await res.json();
       updatePendingBadge(data.pending_changes || 0);
       const uri = data.saved["Letterboxd URI"];
+      RATED_LOADED = false;
       await loadOverviewOnly();
       showToast(`Saved ${rating}★ for "${ctx.name}"!`, async () => {
         await fetch("/api/rate", {
@@ -1132,21 +1347,30 @@
       const neg = (td.negative || []).slice(0, 6).map(d => `<span class="tag" style="color:#fca5a5">${esc(d.feature)} (${d.importance.toFixed(3)})</span>`).join("");
       document.getElementById("drivers-summary").innerHTML = `<div><strong>Positive:</strong> ${pos}</div><div style="margin-top:6px"><strong>Negative:</strong> ${neg}</div>`;
 
-      document.getElementById("tbody-user-ratings").innerHTML = (ov.user_ratings || []).map(u => `
-        <tr><td>${esc(u.Date)}</td><td><strong>${esc(u.Name)}</strong></td><td>${esc(u.Year)}</td><td><span class="score-badge">${esc(u.Rating)} ★</span></td><td class="muted">${esc(u["Letterboxd URI"])}</td></tr>
-      `).join("") || `<tr><td colspan="5" class="muted">No ratings added from the web UI yet.</td></tr>`;
+      document.getElementById("tbody-user-ratings").innerHTML = (ov.user_ratings || []).map(u => {
+        const m = String(u["Letterboxd URI"] || "").match(/^tmdb:(movie|tv):(\d+)$/);
+        const hit = m ? { media_type: m[1], tmdb_id: Number(m[2]) } : RATED_TITLE_LOOKUP.get(makeTitleKey(u.Name, u.Year));
+        const nameHtml = hit
+          ? `<button type="button" class="title-link" onclick="openTitleDetail(${jsArg(hit.media_type)}, ${Number(hit.tmdb_id)}, ${jsArg(u.Name)})">${esc(u.Name)}</button>`
+          : `<strong>${esc(u.Name)}</strong>`;
+        return `<tr><td>${esc(u.Date)}</td><td>${nameHtml}</td><td>${esc(u.Year)}</td><td><span class="score-badge">${esc(u.Rating)} ★</span></td><td class="muted">${esc(u["Letterboxd URI"])}</td></tr>`;
+      }).join("") || `<tr><td colspan="5" class="muted">No ratings added from the web UI yet.</td></tr>`;
 
-      document.getElementById("tbody-error-audit").innerHTML = (ea || []).map(e => `
+      document.getElementById("tbody-error-audit").innerHTML = (ea || []).map(e => {
+        const eaNameHtml = e.tmdb_id
+          ? `<button type="button" class="title-link" onclick="openTitleDetail(${jsArg(e.media_type || "movie")}, ${Number(e.tmdb_id)}, ${jsArg(e.Name)})">${esc(e.Name)}</button>`
+          : `<strong>${esc(e.Name)}</strong>`;
+        return `
         <tr>
           <td><span class="tag">${esc(e.error_type)}</span></td>
-          <td><strong>${esc(e.Name)}</strong></td>
+          <td>${eaNameHtml}</td>
           <td>${esc(e.Year)}</td>
           <td>${Number(e.Rating).toFixed(1)}</td>
           <td>${Number(e.pred_rating).toFixed(2)}</td>
           <td>${Number(e.residual) > 0 ? "+" : ""}${Number(e.residual).toFixed(2)}</td>
           <td>${esc(e.original_language)}</td>
-        </tr>
-      `).join("");
+        </tr>`;
+      }).join("");
     }
 
     async function searchTMDB() {
@@ -1160,15 +1384,22 @@
           kind: "tmdb", name: it.title, year: it.year, tmdb_id: it.tmdb_id, media_type: it.media_type, vote_average: it.vote_average
         })).replace(/'/g, "%27");
         const img = it.poster_url ? `<img src="${esc(it.poster_url)}" alt="" />` : `<img alt="" />`;
-        return `<div class="tmdb-card">
+        const inWl = (DATA.watchlist || []).some(w => Number(w.tmdb_id) === Number(it.tmdb_id) && (w.media_type || "movie") === it.media_type);
+        const wlBtnHtml = inWl
+          ? `<button type="button" class="icon-btn wl saved" title="In Watchlist" disabled>✓ In Watchlist</button>`
+          : `<button type="button" class="icon-btn wl" title="Add to Watchlist" onclick="addWatchlist(this, JSON.parse(decodeURIComponent('${payload}')))">🔖 Watchlist</button>`;
+        return `<div class="tmdb-card" data-tmdb-key="${esc(it.media_type)}:${Number(it.tmdb_id)}">
           ${img}
           <div style="flex:1;min-width:0">
-            <div style="font-weight:700">${esc(it.title)}</div>
-            <div class="muted" style="font-size:0.78rem">${esc(it.media_type.toUpperCase())} • ${esc(it.year || "?")} • TMDB ${it.vote_average ? Number(it.vote_average).toFixed(1) : "-"}</div>
+            <div><button type="button" class="title-link" onclick="openTitleDetail(${jsArg(it.media_type)}, ${Number(it.tmdb_id)}, ${jsArg(it.title)})">${esc(it.title)}</button></div>
+            <div class="muted" style="font-size:0.78rem">${esc(it.media_type.toUpperCase())} • ${esc(it.year || "?")}</div>
+            <div style="margin:4px 0">${buildRatingLinksHtml(it, it.media_type)}</div>
             <div class="muted" style="font-size:0.76rem;margin:6px 0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical">${esc(it.overview)}</div>
-            <div class="action-group">
-              <button class="icon-btn wl" title="Add to Watchlist" onclick="addWatchlist(this, JSON.parse(decodeURIComponent('${payload}')))">🔖 Watchlist</button>
-              <button class="icon-btn like" title="Rate ★" onclick="openPopover(this, JSON.parse(decodeURIComponent('${payload}')))">♥ Rate</button>
+            <div class="action-group" style="flex-wrap:wrap">
+              <button type="button" class="icon-btn play" title="Play Trailer" onclick="openTrailerLightbox(${jsArg(it.media_type)}, ${Number(it.tmdb_id)}, ${jsArg(it.title)})">▶</button>
+              <button type="button" class="icon-btn" title="Details & Live ML Prediction" onclick="openTitleDetail(${jsArg(it.media_type)}, ${Number(it.tmdb_id)}, ${jsArg(it.title)})">🔎 ML Details</button>
+              ${wlBtnHtml}
+              <button type="button" class="icon-btn like" title="Rate ★" onclick="openPopover(this, JSON.parse(decodeURIComponent('${payload}')))">♥ Rate</button>
             </div>
           </div>
         </div>`;
@@ -1356,6 +1587,7 @@
         </div>
         <div class="cluster-grid">${clustersHtml}</div>
       `;
+      if (typeof makeTasteLabChipsClickable === "function") makeTasteLabChipsClickable();
     }
 
     async function activateDataDriven() {
@@ -1857,6 +2089,8 @@
             </div>
             <div style="margin-top:9px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               ${renderEmbWatchlistControl(anchor)}
+              <button type="button" style="padding:5px 10px;font-size:0.78rem" onclick="openTitleDetail(${jsArg(anchor.media_type || "movie")}, ${Number(anchor.tmdb_id)}, ${jsArg(anchor.title)})">🔎 Full Details</button>
+              <button type="button" class="icon-btn play" style="padding:5px 10px;font-size:0.78rem" onclick="openTrailerLightbox(${jsArg(anchor.media_type || "movie")}, ${Number(anchor.tmdb_id)}, ${jsArg(anchor.title)})">▶ Trailer</button>
             </div>
             ${anchor.overview ? `<p class="muted" style="font-size:0.8rem;margin:8px 0 0;line-height:1.45">${esc(anchor.overview)}</p>` : ""}
           </div>
@@ -1944,9 +2178,11 @@
       }
     }
 
+    initMoodBars();
     initTMDBGenres();
     loadAll();
     loadTasteLab();
+    loadRatedLibrary();
   </script>
 </body>
 </html>
