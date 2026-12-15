@@ -107,11 +107,14 @@ DEFAULT_PROBE_LABELS: dict[str, str] = {
 NUMERIC_COLS: list[str] = [
     "release_year",
     "runtime_min",
+    "runtime_media_norm",
     "vote_average",
+    "vote_average_media_norm",
     "log_vote_count",
     "log_popularity",
     "bayesian_tmdb_score",
     "imdb_rating",
+    "imdb_rating_media_norm",
     "log_imdb_votes",
     "bayesian_imdb_score",
     "rt_tomatometer",
@@ -119,6 +122,7 @@ NUMERIC_COLS: list[str] = [
     "imdb_missing",
     "rt_missing",
     "mc_missing",
+    "reception_missing",
     "consensus_mean",
     "consensus_std",
     "consensus_min",
@@ -130,6 +134,7 @@ NUMERIC_COLS: list[str] = [
     "log_award_wins",
     "log_award_noms",
     "is_tv_format",
+    "is_live_calibration",
     "num_genres",
     "num_keywords",
     "overview_len",
@@ -275,10 +280,13 @@ def build_semantic_text(row: pd.Series) -> str:
     directors_csv = ", ".join(_to_list(row.get("directors"))) or "Unknown"
     dop_csv = ", ".join(_to_list(row.get("cinematographers")))
     comp_csv = ", ".join(_to_list(row.get("composers")))
+    cast_csv = ", ".join(_to_list(row.get("top_cast"))[:4])
     keywords_csv = ", ".join(_to_list(row.get("keywords"))) or "None"
     tagline = str(row.get("tagline") or "").strip()
     overview = str(row.get("overview") or "").strip()
     craft_bits = []
+    if cast_csv:
+        craft_bits.append(f"Starring: {cast_csv}.")
     if dop_csv:
         craft_bits.append(f"Cinematography: {dop_csv}.")
     if comp_csv:
@@ -485,9 +493,18 @@ def build_tabular_dataframe(
     award_wins = pd.to_numeric(_col_series(df, "award_wins", 0), errors="coerce").fillna(0.0).clip(lower=0.0)
     award_noms = pd.to_numeric(_col_series(df, "award_noms", 0), errors="coerce").fillna(0.0).clip(lower=0.0)
 
+    media_series = _col_series(df, "media_type", "movie").astype(str)
+    is_tv = (media_series == "tv").astype(float)
+
     out["release_year"] = release_year
     out["runtime_min"] = runtime_raw.clip(lower=20.0, upper=240.0)
+    # Within-media normalized runtime & crowd scores so TV episodes/ratings transfer cleanly
+    tv_rt_norm = ((runtime_raw - 48.0) / 15.0).clip(lower=-3.0, upper=3.0)
+    mv_rt_norm = ((runtime_raw - 115.0) / 25.0).clip(lower=-3.0, upper=3.0)
+    out["runtime_media_norm"] = np.where(is_tv > 0.5, tv_rt_norm, mv_rt_norm)
+
     out["vote_average"] = vote_avg
+    out["vote_average_media_norm"] = vote_avg - np.where(is_tv > 0.5, 7.6, 6.9)
     out["log_vote_count"] = np.log1p(vote_cnt)
     out["log_popularity"] = np.log1p(pop)
     out["bayesian_tmdb_score"] = (vote_cnt * vote_avg.fillna(6.5) + 500.0 * 6.5) / (
@@ -495,6 +512,7 @@ def build_tabular_dataframe(
     )
 
     out["imdb_rating"] = imdb_r
+    out["imdb_rating_media_norm"] = imdb_r - np.where(is_tv > 0.5, 7.8, 7.0)
     out["log_imdb_votes"] = np.log1p(imdb_v)
     out["bayesian_imdb_score"] = (imdb_v * imdb_r.fillna(6.8) + 2000.0 * 6.8) / (
         imdb_v + 2000.0
@@ -504,6 +522,10 @@ def build_tabular_dataframe(
     out["imdb_missing"] = imdb_r.isna().astype(float)
     out["rt_missing"] = rt_score.isna().astype(float)
     out["mc_missing"] = mc_score.isna().astype(float)
+
+    wiki_rec_s = _col_series(df, "reception_text", "").fillna("").astype(str).str.strip()
+    tmdb_rev_s = _col_series(df, "tmdb_reviews", "").fillna("").astype(str).str.strip()
+    out["reception_missing"] = ((wiki_rec_s.str.len() + tmdb_rev_s.str.len()) < 40).astype(float)
 
     # Normalized 0-10 scores for cross-platform consensus & disagreement features
     tmdb_10 = vote_avg.to_numpy(dtype=np.float64)
@@ -540,8 +562,12 @@ def build_tabular_dataframe(
     out["log_award_wins"] = np.log1p(award_wins)
     out["log_award_noms"] = np.log1p(award_noms)
 
-    media_series = _col_series(df, "media_type", "movie").astype(str)
-    out["is_tv_format"] = (media_series == "tv").astype(float)
+    out["is_tv_format"] = is_tv
+    if "is_live_2026" in df.columns:
+        out["is_live_calibration"] = df["is_live_2026"].fillna(False).astype(float)
+    else:
+        # At inference time on unseen candidates, predict calibrated to live rating strictness
+        out["is_live_calibration"] = 1.0
 
     genres_list = [_canonicalize_genres(_to_list(v)) for v in _col_series(df, "genres", [])]
     keywords_list = [_to_list(v) for v in _col_series(df, "keywords", [])]
@@ -549,6 +575,7 @@ def build_tabular_dataframe(
     writers_list = [_to_list(v) for v in _col_series(df, "writers", [])]
     dops_list = [_to_list(v) for v in _col_series(df, "cinematographers", [])]
     composers_list = [_to_list(v) for v in _col_series(df, "composers", [])]
+    cast_list = [_to_list(v)[:8] for v in _col_series(df, "top_cast", [])]
     studios_list = [_to_list(v) for v in _col_series(df, "production_companies", [])]
     countries_list = [_to_list(v) for v in _col_series(df, "production_countries", [])]
     langs = [str(v or "").strip().lower() for v in _col_series(df, "original_language", "")]
@@ -586,6 +613,7 @@ def build_tabular_dataframe(
     out["cinematographers"] = dops_list
     out["composers"] = composers_list
     out["writers"] = writers_list
+    out["top_cast"] = cast_list
     out["production_companies"] = studios_list
     out["keywords"] = keywords_list
     return out
@@ -847,7 +875,11 @@ def _normalize_vec(vec: np.ndarray) -> np.ndarray:
 
 
 class TasteVectorTransformer(BaseEstimator, TransformerMixin):
-    """Leak-free data-driven taste polarity & beloved-film cluster similarity transformer."""
+    """Leak-free data-driven taste polarity & beloved-film cluster similarity transformer.
+
+    Uses internal K-fold cross-fitting during `fit_transform` so `plot_dir_`, `rec_dir_`,
+    and `cluster_centers_` never leak training labels into their own training rows.
+    """
 
     def __init__(
         self,
@@ -855,12 +887,14 @@ class TasteVectorTransformer(BaseEstimator, TransformerMixin):
         n_clusters: int = 6,
         elite_threshold: float = 4.5,
         low_threshold: float = 2.5,
+        cv: int = 5,
         random_seed: int = 42,
     ) -> None:
         self.emb_dim = emb_dim
         self.n_clusters = n_clusters
         self.elite_threshold = elite_threshold
         self.low_threshold = low_threshold
+        self.cv = cv
         self.random_seed = random_seed
 
     def _split_embeddings(self, X: pd.DataFrame | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -908,9 +942,13 @@ class TasteVectorTransformer(BaseEstimator, TransformerMixin):
         if k_eff >= 2:
             km = KMeans(n_clusters=k_eff, random_state=self.random_seed, n_init=10)
             labels = km.fit_predict(e_combo_high)
-            for j in range(k_eff):
-                centers[j] = _normalize_vec(km.cluster_centers_[j])
-                counts[j] = int((labels == j).sum())
+            raw_centers = np.array([_normalize_vec(km.cluster_centers_[j]) for j in range(k_eff)])
+            raw_counts = np.array([int((labels == j).sum()) for j in range(k_eff)])
+            # Deterministic ordering by cluster size descending so fold clusters align consistently
+            order = np.argsort(-raw_counts)
+            for out_j, src_j in enumerate(order):
+                centers[out_j] = raw_centers[src_j]
+                counts[out_j] = raw_counts[src_j]
         elif k_eff == 1:
             centers[0] = _normalize_vec(e_combo_high.mean(axis=0))
             counts[0] = n_high
@@ -919,6 +957,46 @@ class TasteVectorTransformer(BaseEstimator, TransformerMixin):
         self.cluster_counts_ = counts
         self.n_active_clusters_ = k_eff
         return self
+
+    def fit_transform(
+        self, X: pd.DataFrame | np.ndarray, y: Any = None, **fit_params: Any
+    ) -> np.ndarray:
+        """Fit on all rows for test-time transform while returning leak-free OOF features for X."""
+        if y is None:
+            return self.transform(X)
+        self.fit(X, y)
+        y_arr = np.asarray(y, dtype=np.float64)
+        n = len(y_arr)
+        if self.cv < 2 or n < self.cv * 4:
+            return self.transform(X)
+
+        out = np.zeros((n, 2 + self.n_clusters), dtype=np.float64)
+        kf = KFold(n_splits=self.cv, shuffle=True, random_state=self.random_seed)
+        X_arr = X.to_numpy(dtype=np.float64) if isinstance(X, pd.DataFrame) else np.asarray(X, dtype=np.float64)
+        for tr_idx, val_idx in kf.split(np.arange(n)):
+            sub = TasteVectorTransformer(
+                emb_dim=self.emb_dim,
+                n_clusters=self.n_clusters,
+                elite_threshold=self.elite_threshold,
+                low_threshold=self.low_threshold,
+                cv=0,
+                random_seed=self.random_seed,
+            )
+            sub.fit(X_arr[tr_idx], y_arr[tr_idx])
+            fold_out = sub.transform(X_arr[val_idx])
+            # Align fold cluster columns to full-fit cluster centers by cosine similarity
+            if self.n_active_clusters_ >= 2 and sub.n_active_clusters_ >= 2:
+                sim_mat = sub.cluster_centers_ @ self.cluster_centers_.T
+                aligned = np.zeros_like(fold_out[:, 2:])
+                used: set[int] = set()
+                for target_c in range(self.n_clusters):
+                    order_src = np.argsort(-sim_mat[:, target_c])
+                    pick = next((int(s) for s in order_src if int(s) not in used), target_c)
+                    used.add(pick)
+                    aligned[:, target_c] = fold_out[:, 2 + pick]
+                fold_out = np.hstack([fold_out[:, :2], aligned])
+            out[val_idx] = fold_out
+        return out
 
     def transform(self, X: pd.DataFrame | np.ndarray) -> np.ndarray:
         e_plot, e_rec = self._split_embeddings(X)
@@ -998,7 +1076,8 @@ class CollaborativeTasteTransformer(BaseEstimator, TransformerMixin):
             self.lo_mask_ = np.zeros(0, dtype=bool)
 
         if int(has_cf.sum()) >= 10:
-            self.ridge_ = Ridge(alpha=self.alpha).fit(arr[has_cf], y_arr[has_cf] - self.global_mean_)
+            # Fit Ridge on unit-norm CF vectors to avoid popularity-norm leakage
+            self.ridge_ = Ridge(alpha=self.alpha).fit(normed[has_cf], y_arr[has_cf] - self.global_mean_)
         else:
             self.ridge_ = None
         return self
@@ -1062,7 +1141,7 @@ class CollaborativeTasteTransformer(BaseEstimator, TransformerMixin):
         if y is None:
             return self.transform(X)
         self.fit(X, y)
-        arr, normed, has_cf = self._split_cf(X)
+        _, normed, has_cf = self._split_cf(X)
         y_arr = np.asarray(y, dtype=np.float64)
         knn_feats = self._compute_knn_and_sims(normed, has_cf, is_loo=True)
 
@@ -1074,16 +1153,16 @@ class CollaborativeTasteTransformer(BaseEstimator, TransformerMixin):
                 va_cf = va[has_cf[va]]
                 if len(tr_cf) >= 10 and len(va_cf) > 0:
                     m_tr = float(np.mean(y_arr[tr]))
-                    r = Ridge(alpha=self.alpha).fit(arr[tr_cf], y_arr[tr_cf] - m_tr)
-                    ridge_pred[va_cf] = m_tr + r.predict(arr[va_cf])
+                    r = Ridge(alpha=self.alpha).fit(normed[tr_cf], y_arr[tr_cf] - m_tr)
+                    ridge_pred[va_cf] = m_tr + r.predict(normed[va_cf])
         return np.column_stack([ridge_pred, knn_feats])
 
     def transform(self, X: pd.DataFrame | np.ndarray) -> np.ndarray:
-        arr, normed, has_cf = self._split_cf(X)
+        _, normed, has_cf = self._split_cf(X)
         knn_feats = self._compute_knn_and_sims(normed, has_cf, is_loo=False)
-        ridge_pred = np.full(len(arr), self.global_mean_, dtype=np.float64)
+        ridge_pred = np.full(len(normed), self.global_mean_, dtype=np.float64)
         if self.ridge_ is not None and has_cf.any():
-            ridge_pred[has_cf] = self.global_mean_ + self.ridge_.predict(arr[has_cf])
+            ridge_pred[has_cf] = self.global_mean_ + self.ridge_.predict(normed[has_cf])
         return np.column_stack([ridge_pred, knn_feats])
 
     def get_feature_names_out(self, input_features: Any = None) -> np.ndarray:
@@ -1104,11 +1183,11 @@ def make_preprocessor(
     rec_pca_dim: int = 0,
     random_seed: int = 42,
     include_probes: bool = False,
-    include_taste_vectors: bool = False,
+    include_taste_vectors: bool = True,
     include_taste_knn: bool = True,
     include_cf: bool = True,
     cf_dim: int = 64,
-    cf_alpha: float = 150.0,
+    cf_alpha: float = 15.0,
     knn_k: int = 20,
     knn_power: float = 4.0,
     n_taste_clusters: int = 6,
@@ -1206,6 +1285,7 @@ def make_preprocessor(
             ("te_dop", _te_pipe("cinematographers", 3.0), ["cinematographers"]),
             ("te_comp", _te_pipe("composers", 3.0), ["composers"]),
             ("te_writ", _te_pipe("writers", 4.0), ["writers"]),
+            ("te_cast", _te_pipe("top_cast", 4.0), ["top_cast"]),
             ("te_studio", _te_pipe("production_companies", 5.0), ["production_companies"]),
             ("te_kw", _te_pipe("keywords", 10.0), ["keywords"]),
         ]
@@ -1253,7 +1333,7 @@ def get_transformed_feature_names(preprocessor: ColumnTransformer) -> list[str]:
             names.extend(list(cols))
         elif name == "cat":
             names.extend(list(cols))
-        elif name in {"te_dir", "te_dop", "te_comp", "te_writ", "te_studio", "te_kw"}:
+        elif name in {"te_dir", "te_dop", "te_comp", "te_writ", "te_cast", "te_studio", "te_kw"}:
             names.append(name)
         elif name == "taste_vec":
             names.extend(trans.named_steps["tv"].get_feature_names_out().tolist())

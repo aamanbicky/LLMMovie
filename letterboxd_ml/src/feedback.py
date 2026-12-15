@@ -1,16 +1,22 @@
-"""Persistent user feedback (dismiss / undo_dismiss) for instant filtering & learning."""
+"""Persistent user feedback (dismiss / undo_dismiss with optional reason) for filtering & learning."""
 
 from __future__ import annotations
 
 import json
+import os
+import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
 from src.config import Settings, get_settings
 
-FEEDBACK_COLS = ["ts", "tmdb_id", "media_type", "action"]
+FEEDBACK_COLS = ["ts", "tmdb_id", "media_type", "action", "reason"]
+VALID_DISMISS_REASONS = {"not_my_taste", "seen_it", "not_tonight"}
+
+_FEEDBACK_LOCK = threading.RLock()
 
 _CANDIDATE_PARQUETS = (
     "tmdb_movie_candidates.parquet",
@@ -19,6 +25,13 @@ _CANDIDATE_PARQUETS = (
     "tmdb_tv_gems.parquet",
     "tmdb_watchlist.parquet",
 )
+
+
+def _write_csv_atomic(df: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    df.to_csv(tmp, index=False)
+    os.replace(tmp, path)
 
 
 def _snapshot_dismissed_meta(tmdb_id: int, media_type: str, cfg: Settings) -> None:
@@ -70,11 +83,15 @@ def record_feedback(
     tmdb_id: int,
     media_type: str,
     action: str,
+    reason: str = "not_my_taste",
     settings: Settings | None = None,
 ) -> dict[str, object]:
-    """Append a dismiss or undo_dismiss event to data/feedback.csv."""
+    """Append a dismiss or undo_dismiss event (with reason tag) to data/feedback.csv."""
     if action not in {"dismiss", "undo_dismiss"}:
         raise ValueError(f"Unsupported feedback action: {action}")
+    clean_reason = reason if reason in VALID_DISMISS_REASONS else "not_my_taste"
+    if action == "undo_dismiss":
+        clean_reason = ""
     cfg = settings or get_settings()
     cfg.ensure_dirs()
     path = cfg.data_dir / "feedback.csv"
@@ -83,30 +100,43 @@ def record_feedback(
         "tmdb_id": int(tmdb_id),
         "media_type": str(media_type),
         "action": action,
+        "reason": clean_reason,
     }
     df_new = pd.DataFrame([row])
-    if path.exists():
-        df_old = pd.read_csv(path)
-        df_all = pd.concat([df_old, df_new], ignore_index=True)
-    else:
-        df_all = df_new
-    df_all.to_csv(path, index=False)
-    if action == "dismiss":
-        _snapshot_dismissed_meta(int(tmdb_id), str(media_type), cfg)
+    with _FEEDBACK_LOCK:
+        if path.exists():
+            df_old = pd.read_csv(path)
+            if "reason" not in df_old.columns:
+                df_old["reason"] = "not_my_taste"
+            df_all = pd.concat([df_old, df_new], ignore_index=True)
+        else:
+            df_all = df_new
+        _write_csv_atomic(df_all, path)
+        if action == "dismiss" and clean_reason == "not_my_taste":
+            _snapshot_dismissed_meta(int(tmdb_id), str(media_type), cfg)
     return row
 
 
-def hidden_ids(settings: Settings | None = None) -> set[tuple[str, int]]:
+def hidden_ids(
+    settings: Settings | None = None,
+    reasons: set[str] | None = None,
+) -> set[tuple[str, int]]:
     """Return set of (media_type, tmdb_id) currently dismissed by the user."""
     cfg = settings or get_settings()
     path = cfg.data_dir / "feedback.csv"
-    if not path.exists():
-        return set()
-    df = pd.read_csv(path)
+    with _FEEDBACK_LOCK:
+        if not path.exists():
+            return set()
+        df = pd.read_csv(path)
     if df.empty:
         return set()
+    if "reason" not in df.columns:
+        df["reason"] = "not_my_taste"
     latest = df.drop_duplicates(subset=["media_type", "tmdb_id"], keep="last")
     dismissed = latest[latest["action"] == "dismiss"]
+    if reasons is not None:
+        r_vals = dismissed["reason"].fillna("not_my_taste").astype(str)
+        dismissed = dismissed[r_vals.isin(reasons)]
     return {
         (str(r["media_type"]), int(r["tmdb_id"]))
         for _, r in dismissed.iterrows()
@@ -114,10 +144,13 @@ def hidden_ids(settings: Settings | None = None) -> set[tuple[str, int]]:
     }
 
 
-def load_dismissed_records(settings: Settings | None = None) -> pd.DataFrame:
-    """Return metadata DataFrame for currently dismissed items found in caches or snapshots."""
+def load_dismissed_records(
+    settings: Settings | None = None,
+    only_negative: bool = True,
+) -> pd.DataFrame:
+    """Return metadata DataFrame for dismissed items (by default only 'not_my_taste' dislikes)."""
     cfg = settings or get_settings()
-    dismissed = hidden_ids(cfg)
+    dismissed = hidden_ids(cfg, reasons={"not_my_taste"} if only_negative else None)
     if not dismissed:
         return pd.DataFrame()
 

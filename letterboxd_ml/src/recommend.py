@@ -13,6 +13,7 @@ import pandas as pd
 from rapidfuzz import fuzz
 from scipy.special import logit
 
+from src.cf_movielens import retrieve_cf_candidate_tmdb_ids
 from src.config import Settings, get_mode_paths, get_settings
 from src.enrich_external import (
     attach_external_features_to_df,
@@ -54,16 +55,22 @@ _FRIENDLY_LABELS: dict[str, str] = {
     "log_vote_count": "Broad Audience Reach",
     "log_popularity": "High Popularity",
     "runtime_min": "Runtime Fit",
+    "runtime_media_norm": "Format Runtime Fit",
+    "vote_average_media_norm": "TMDB Media-Adjusted",
+    "imdb_rating_media_norm": "IMDb Media-Adjusted",
     "release_year": "Modern Release",
     "num_genres": "Multi-Genre Appeal",
     "is_tv_format": "TV Series Format",
+    "is_live_calibration": "Recent Watch Calibration",
     "imdb_missing": "Missing IMDb Score",
     "rt_missing": "Missing Rotten Tomatoes",
     "mc_missing": "Missing Metacritic",
+    "reception_missing": "Missing Critic Reception",
     "te_dir": "Director Affinity",
     "te_dop": "Cinematographer Affinity",
     "te_comp": "Composer Affinity",
     "te_writ": "Writer Affinity",
+    "te_cast": "Cast Affinity",
     "te_studio": "Studio Affinity",
     "te_kw": "Theme/Keyword Affinity",
     "taste_knn_rating": "Similar Rated Films",
@@ -91,21 +98,24 @@ _FRIENDLY_LABELS: dict[str, str] = {
     "taste_rec_polarity": "Taste Polarity (Reception)",
 }
 
+_DISMISSAL_CACHE: dict[str, Any] = {}
+
 
 def build_driver_labels(settings: Settings | None = None, mode: str = "standard") -> dict[str, str]:
     """Build feature->label map incorporating custom probe names and learned clusters."""
     cfg = settings or get_settings()
     labels = dict(_FRIENDLY_LABELS)
     labels.update(get_active_probe_labels(cfg))
-    if mode == "datadriven":
+    clusters_path = Path(get_mode_paths(cfg, mode)["clusters"])
+    if not clusters_path.exists() and mode != "datadriven":
         clusters_path = Path(get_mode_paths(cfg, "datadriven")["clusters"])
-        if clusters_path.exists():
-            try:
-                cdata = json.loads(clusters_path.read_text(encoding="utf-8"))
-                for cl in cdata.get("clusters", []):
-                    labels[str(cl["feature"])] = str(cl["label"])
-            except Exception:
-                pass
+    if clusters_path.exists():
+        try:
+            cdata = json.loads(clusters_path.read_text(encoding="utf-8"))
+            for cl in cdata.get("clusters", []):
+                labels[str(cl["feature"])] = str(cl["label"])
+        except Exception:
+            pass
     return labels
 
 
@@ -129,6 +139,66 @@ def _humanize_feature(name: str, custom_labels: dict[str, str] | None = None) ->
     return name
 
 
+def compute_ensemble_contributions(
+    reg_model: Any,
+    X_df: pd.DataFrame,
+) -> tuple[list[str], np.ndarray] | None:
+    """Compute per-row feature contributions blending linear + LightGBM TreeSHAP components."""
+    is_blend = hasattr(reg_model, "reg_a_") and hasattr(reg_model, "reg_b_")
+    lin_pipe = reg_model.reg_a_ if is_blend else reg_model
+    weight_a = float(getattr(reg_model, "weight_a", 1.0)) if is_blend else 1.0
+
+    lin_names: list[str] | None = None
+    lin_contribs: np.ndarray | None = None
+    if hasattr(lin_pipe, "named_steps"):
+        prep_a = lin_pipe.named_steps.get("prep")
+        est_a = lin_pipe.named_steps.get("model")
+        if prep_a is not None and est_a is not None and hasattr(est_a, "coef_"):
+            X_a = np.asarray(prep_a.transform(X_df), dtype=float)
+            coefs = np.asarray(est_a.coef_, dtype=float).ravel()
+            lin_names = get_transformed_feature_names(prep_a)
+            lin_contribs = X_a * coefs
+
+    tree_names: list[str] | None = None
+    tree_contribs: np.ndarray | None = None
+    if is_blend and (1.0 - weight_a) > 1e-4:
+        tree_pipe = reg_model.reg_b_
+        if hasattr(tree_pipe, "named_steps"):
+            prep_b = tree_pipe.named_steps.get("prep")
+            est_b = tree_pipe.named_steps.get("model")
+            if prep_b is not None and est_b is not None:
+                try:
+                    X_b = np.asarray(prep_b.transform(X_df), dtype=float)
+                    shap_raw = np.asarray(est_b.predict(X_b, pred_contrib=True), dtype=float)
+                    if shap_raw.ndim == 2 and shap_raw.shape[1] >= 2:
+                        tree_names = get_transformed_feature_names(prep_b)
+                        tree_contribs = shap_raw[:, :-1]  # drop bias term
+                except Exception:
+                    tree_contribs = None
+
+    if lin_contribs is None and tree_contribs is None:
+        return None
+    if lin_contribs is not None and tree_contribs is None:
+        return lin_names or [], lin_contribs
+    if tree_contribs is not None and lin_contribs is None:
+        return tree_names or [], tree_contribs
+
+    assert lin_names is not None and tree_names is not None
+    assert lin_contribs is not None and tree_contribs is not None
+    if lin_names == tree_names and lin_contribs.shape == tree_contribs.shape:
+        return lin_names, weight_a * lin_contribs + (1.0 - weight_a) * tree_contribs
+
+    # Merge by feature name if preprocessors differ
+    all_names = list(dict.fromkeys(lin_names + tree_names))
+    name_to_idx = {n: i for i, n in enumerate(all_names)}
+    merged = np.zeros((len(X_df), len(all_names)), dtype=float)
+    for j, n in enumerate(lin_names):
+        merged[:, name_to_idx[n]] += weight_a * lin_contribs[:, j]
+    for j, n in enumerate(tree_names):
+        merged[:, name_to_idx[n]] += (1.0 - weight_a) * tree_contribs[:, j]
+    return all_names, merged
+
+
 def _explain_rows(
     reg_model: Any,
     X_df: pd.DataFrame,
@@ -136,37 +206,24 @@ def _explain_rows(
     custom_labels: dict[str, str] | None = None,
 ) -> list[str]:
     """Generate concise human-readable positive drivers for each scored item."""
-    lin_pipe = reg_model.reg_a_ if hasattr(reg_model, "reg_a_") else reg_model
-    if not hasattr(lin_pipe, "named_steps"):
+    res = compute_ensemble_contributions(reg_model, X_df)
+    if res is None:
         return ["Composite Taste Match"] * len(X_df)
-
-    prep = lin_pipe.named_steps["prep"]
-    est = lin_pipe.named_steps["model"]
-    if not hasattr(est, "coef_"):
-        return ["Composite Taste Match"] * len(X_df)
-
-    X_trans = prep.transform(X_df)
-    coefs = np.asarray(est.coef_, dtype=float).ravel()
-    names = get_transformed_feature_names(prep)
-    contribs = X_trans * coefs
+    names, contribs = res
 
     drivers: list[str] = []
     for row_contrib in contribs:
-        idx_sorted = np.argsort(-row_contrib)
-        tags: list[str] = []
-        seen: set[str] = set()
-        for idx in idx_sorted:
-            if row_contrib[idx] <= 1e-4:
-                continue
-            raw_name = names[idx]
-            if raw_name.endswith("_missing"):
+        grouped: dict[str, float] = {}
+        for raw_name, val in zip(names, row_contrib):
+            if raw_name.endswith("_missing") or raw_name == "is_live_calibration":
                 continue
             label = _humanize_feature(raw_name, custom_labels=custom_labels)
-            if label not in seen:
-                seen.add(label)
-                tags.append(f"+{label}")
-            if len(tags) >= top_n:
-                break
+            grouped[label] = grouped.get(label, 0.0) + float(val)
+        pos_sorted = sorted(
+            ((lbl, v) for lbl, v in grouped.items() if v > 1e-4),
+            key=lambda x: -x[1],
+        )
+        tags = [f"+{lbl}" for lbl, _ in pos_sorted[:top_n]]
         drivers.append(", ".join(tags) if tags else "+Balanced Match")
     return drivers
 
@@ -178,39 +235,113 @@ def _zscore(arr: np.ndarray) -> np.ndarray:
     return (arr - float(np.mean(arr))) / std
 
 
-def _load_ranking_weight(cfg: Settings | None, mode: str) -> float:
+def _load_ranking_meta(cfg: Settings | None, mode: str) -> tuple[float, dict[str, float] | None]:
     if cfg is None:
-        return 0.5
+        return 0.5, None
     meta_path = Path(get_mode_paths(cfg, mode)["metadata"])
     if meta_path.exists():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            w = meta.get("ranking_weight_reg")
-            if w is not None:
-                return float(w)
+            w = float(meta["ranking_weight_reg"]) if meta.get("ranking_weight_reg") is not None else 0.5
+            ref = meta.get("score_reference")
+            if isinstance(ref, dict) and all(k in ref for k in ("pred_mean", "pred_std", "logit_mean", "logit_std")):
+                return w, {k: float(ref[k]) for k in ("pred_mean", "pred_std", "logit_mean", "logit_std")}
+            return w, None
         except Exception:
             pass
-    return 0.5
+    return 0.5, None
+
+
+def _load_ranking_weight(cfg: Settings | None, mode: str) -> float:
+    w, _ = _load_ranking_meta(cfg, mode)
+    return w
+
+
+def _normalize_with_ref(
+    arr: np.ndarray,
+    ref_mean: float | None,
+    ref_std: float | None,
+) -> np.ndarray:
+    """Normalize using training reference stats when available; fall back to batch z-score."""
+    if ref_mean is not None and ref_std is not None and ref_std > 1e-8:
+        return (arr - ref_mean) / ref_std
+    return _zscore(arr)
+
+
+def compute_tv_percentiles(
+    composite_scores: np.ndarray | pd.Series,
+    cfg: Settings | None,
+    mode: str = "standard",
+) -> np.ndarray:
+    """Map TV composite scores onto percentiles against the full saved TV candidate distribution."""
+    scores = np.asarray(composite_scores, dtype=float)
+    if len(scores) == 0:
+        return np.zeros(0, dtype=float)
+    if cfg is not None:
+        rec_dir = Path(get_mode_paths(cfg, mode)["rec_dir"])
+        ref_path = rec_dir / "tv_score_ref.json"
+        if ref_path.exists():
+            try:
+                ref_data = json.loads(ref_path.read_text(encoding="utf-8"))
+                ref_vals = np.asarray(ref_data.get("quantiles", []), dtype=float)
+                if len(ref_vals) >= 10:
+                    ranks = np.searchsorted(ref_vals, scores, side="right") / float(len(ref_vals))
+                    return np.round(np.clip(ranks * 100.0, 0.0, 100.0), 1)
+            except Exception:
+                pass
+    s = pd.Series(scores)
+    return np.round(s.rank(pct=True, method="average").to_numpy(dtype=float) * 100.0, 1)
 
 
 def _compute_dismissal_penalties(
     cand_embeddings: np.ndarray,
     settings: Settings | None,
 ) -> np.ndarray:
-    """Compute smooth similarity/classifier penalty from previously dismissed titles."""
+    """Compute smooth similarity/classifier penalty from 'not_my_taste' dismissed titles (cached)."""
     n = len(cand_embeddings)
     if n == 0 or settings is None:
         return np.zeros(n, dtype=float)
-    dis_df = load_dismissed_records(settings)
-    if dis_df.empty:
+
+    fb_path = settings.data_dir / "feedback.csv"
+    dm_path = settings.data_dir / "dismissed_meta.jsonl"
+    enr_path = settings.data_dir / "tmdb_enriched.parquet"
+    emb_path = settings.data_dir / "embeddings_ratings.npy"
+    sig = (
+        str(settings.data_dir),
+        fb_path.stat().st_mtime_ns if fb_path.exists() else 0,
+        dm_path.stat().st_mtime_ns if dm_path.exists() else 0,
+        enr_path.stat().st_mtime_ns if enr_path.exists() else 0,
+    )
+    cached = _DISMISSAL_CACHE.get(str(settings.data_dir))
+    if not cached or cached.get("sig") != sig:
+        dis_df = load_dismissed_records(settings, only_negative=True)
+        if dis_df.empty:
+            cached = {"sig": sig, "dis_emb": None, "clf": None}
+        else:
+            texts = [build_semantic_text(row) for _, row in dis_df.iterrows()]
+            st = _get_sentence_transformer(settings.embedding_model)
+            dis_emb = np.asarray(
+                st.encode(texts, batch_size=32, normalize_embeddings=True, show_progress_bar=False),
+                dtype=np.float32,
+            )
+            clf = None
+            if len(dis_emb) >= 5 and enr_path.exists() and emb_path.exists():
+                from sklearn.linear_model import LogisticRegression
+
+                r_df = pd.read_parquet(enr_path)
+                r_emb = np.load(emb_path).astype(np.float32)
+                loved_mask = (r_df["Rating"] >= 4.0).to_numpy()
+                if loved_mask.sum() >= 5 and len(r_emb) == len(r_df):
+                    X_dis = np.vstack([dis_emb, r_emb[loved_mask]])
+                    y_dis = np.concatenate([np.ones(len(dis_emb)), np.zeros(int(loved_mask.sum()))])
+                    clf = LogisticRegression(C=0.5, class_weight="balanced", max_iter=1000).fit(X_dis, y_dis)
+            cached = {"sig": sig, "dis_emb": dis_emb, "clf": clf}
+        _DISMISSAL_CACHE[str(settings.data_dir)] = cached
+
+    dis_emb = cached.get("dis_emb")
+    if dis_emb is None or len(dis_emb) == 0:
         return np.zeros(n, dtype=float)
 
-    texts = [build_semantic_text(row) for _, row in dis_df.iterrows()]
-    st = _get_sentence_transformer(settings.embedding_model)
-    dis_emb = np.asarray(
-        st.encode(texts, batch_size=32, normalize_embeddings=True, show_progress_bar=False),
-        dtype=np.float32,
-    )
     cand_norm = cand_embeddings.astype(np.float32)
     c_norms = np.linalg.norm(cand_norm, axis=1, keepdims=True)
     cand_norm = np.where(c_norms > 1e-8, cand_norm / np.where(c_norms > 1e-8, c_norms, 1.0), 0.0)
@@ -219,21 +350,10 @@ def _compute_dismissal_penalties(
     max_sim = sims.max(axis=1)
     penalties = 1.5 * np.maximum(0.0, max_sim - 0.72)
 
-    if len(dis_emb) >= 5:
-        enr_path = settings.data_dir / "tmdb_enriched.parquet"
-        emb_path = settings.data_dir / "embeddings_ratings.npy"
-        if enr_path.exists() and emb_path.exists():
-            from sklearn.linear_model import LogisticRegression
-
-            r_df = pd.read_parquet(enr_path)
-            r_emb = np.load(emb_path).astype(np.float32)
-            loved_mask = (r_df["Rating"] >= 4.0).to_numpy()
-            if loved_mask.sum() >= 5 and len(r_emb) == len(r_df):
-                X_dis = np.vstack([dis_emb, r_emb[loved_mask]])
-                y_dis = np.concatenate([np.ones(len(dis_emb)), np.zeros(int(loved_mask.sum()))])
-                clf = LogisticRegression(C=0.5, class_weight="balanced", max_iter=1000).fit(X_dis, y_dis)
-                p_dis = clf.predict_proba(cand_norm)[:, 1]
-                penalties = penalties + 0.4 * np.maximum(0.0, p_dis - 0.5)
+    clf = cached.get("clf")
+    if clf is not None:
+        p_dis = clf.predict_proba(cand_norm)[:, 1]
+        penalties = penalties + 0.4 * np.maximum(0.0, p_dis - 0.5)
 
     return penalties.astype(float)
 
@@ -258,9 +378,20 @@ def _score_candidates(
     )
     pred_rating = np.clip(reg_model.predict(X_df), 0.5, 5.0)
     p_elite = np.clip(clf_model.predict_proba(X_df)[:, 1], 1e-4, 1.0 - 1e-4)
-    w_reg = _load_ranking_weight(settings, mode)
+    w_reg, score_ref = _load_ranking_meta(settings, mode)
     penalties = _compute_dismissal_penalties(embeddings, settings)
-    composite = w_reg * _zscore(pred_rating) + (1.0 - w_reg) * _zscore(logit(p_elite)) - penalties
+
+    z_pred = _normalize_with_ref(
+        pred_rating,
+        score_ref["pred_mean"] if score_ref else None,
+        score_ref["pred_std"] if score_ref else None,
+    )
+    z_logit = _normalize_with_ref(
+        logit(p_elite),
+        score_ref["logit_mean"] if score_ref else None,
+        score_ref["logit_std"] if score_ref else None,
+    )
+    composite = w_reg * z_pred + (1.0 - w_reg) * z_logit - penalties
     drivers = _explain_rows(reg_model, X_df, top_n=3, custom_labels=custom_labels)
     drivers = [
         f"{d}, -Similar to Dismissed" if pen >= 0.15 else d
@@ -505,8 +636,8 @@ def _enrich_new_pool_external(cand_df: pd.DataFrame, cfg: Settings) -> pd.DataFr
         return cand_df
     imdb_ids = cand_df["imdb_id"].dropna().astype(str).tolist()
     imdb_df = ensure_imdb_ratings(cfg)
-    wiki_cache = fetch_wikipedia_reception_batch(imdb_ids, settings=cfg)
-    omdb_cache = fetch_omdb_batch(imdb_ids, settings=cfg, max_new_requests=100)
+    wiki_cache = fetch_wikipedia_reception_batch(imdb_ids, settings=cfg, max_new_requests=400)
+    omdb_cache = fetch_omdb_batch(imdb_ids, settings=cfg, max_new_requests=400)
     return attach_external_features_to_df(cand_df, imdb_df, omdb_cache, wiki_cache)
 
 
@@ -526,15 +657,9 @@ def score_watchlist(
     labels = build_driver_labels(cfg, mode=mode)
 
     wl_df = pd.read_parquet(cfg.data_dir / "tmdb_watchlist.parquet")
-    if mode == "datadriven":
-        emb_wl, rec_wl, probes_wl = compute_or_load_dual_embeddings(
-            wl_df, cfg.data_dir / "embeddings_watchlist.npy", settings=cfg
-        )
-    else:
-        emb_wl = compute_or_load_embeddings(
-            wl_df, cfg.data_dir / "embeddings_watchlist.npy", settings=cfg, text_mode="plot"
-        )
-        rec_wl, probes_wl = None, None
+    emb_wl, rec_wl, probes_wl = compute_or_load_dual_embeddings(
+        wl_df, cfg.data_dir / "embeddings_watchlist.npy", settings=cfg
+    )
     ranked = _score_candidates(
         wl_df,
         emb_wl,
@@ -595,6 +720,16 @@ def discover_and_score_movies(
     labels = build_driver_labels(cfg, mode=mode)
     cache_path = cfg.data_dir / "tmdb_movie_candidates.parquet"
 
+    ratings_df = pd.read_parquet(cfg.data_dir / "letterboxd_master.parquet")
+    watched_df = pd.read_parquet(cfg.data_dir / "letterboxd_watched.parquet")
+    watchlist_df = pd.read_parquet(cfg.data_dir / "letterboxd_watchlist.parquet")
+    enriched_r = pd.read_parquet(cfg.data_dir / "tmdb_enriched.parquet")
+    enriched_w = pd.read_parquet(cfg.data_dir / "tmdb_watchlist.parquet")
+
+    ex_ids, ex_titles = build_exclusion_sets(
+        ratings_df, watched_df, watchlist_df, enriched_r, enriched_w
+    )
+
     if not refresh_pool and cache_path.exists():
         cand_df = pd.read_parquet(cache_path)
     else:
@@ -620,19 +755,17 @@ def discover_and_score_movies(
                 }
             )
         cand_ids = _fetch_discover_pool(client, "movie", pools)
+        # Second recall channel: MovieLens 32M collaborative filtering (bypasses TMDB vote_average gate)
+        cf_ids = retrieve_cf_candidate_tmdb_ids(enriched_r, ex_ids, top_n=180, settings=cfg)
+        seen_c = set(cand_ids)
+        for cid in cf_ids:
+            if cid not in seen_c:
+                seen_c.add(cid)
+                cand_ids.append(cid)
         cand_df = _hydrate_pool(client, "movie", cand_ids)
         cand_df = _enrich_new_pool_external(cand_df, cfg)
         cand_df.to_parquet(cache_path, index=False)
 
-    ratings_df = pd.read_parquet(cfg.data_dir / "letterboxd_master.parquet")
-    watched_df = pd.read_parquet(cfg.data_dir / "letterboxd_watched.parquet")
-    watchlist_df = pd.read_parquet(cfg.data_dir / "letterboxd_watchlist.parquet")
-    enriched_r = pd.read_parquet(cfg.data_dir / "tmdb_enriched.parquet")
-    enriched_w = pd.read_parquet(cfg.data_dir / "tmdb_watchlist.parquet")
-
-    ex_ids, ex_titles = build_exclusion_sets(
-        ratings_df, watched_df, watchlist_df, enriched_r, enriched_w
-    )
     keep_mask = [
         not is_excluded_title(
             str(row["tmdb_title"]),
@@ -645,22 +778,12 @@ def discover_and_score_movies(
     ]
     filtered_df = cand_df.loc[keep_mask].reset_index(drop=True)
 
-    if mode == "datadriven":
-        emb_movies, rec_movies, probes_movies = compute_or_load_dual_embeddings(
-            filtered_df,
-            cfg.data_dir / "embeddings_movies.npy",
-            settings=cfg,
-            force=refresh_pool,
-        )
-    else:
-        emb_movies = compute_or_load_embeddings(
-            filtered_df,
-            cfg.data_dir / "embeddings_movies.npy",
-            settings=cfg,
-            force=refresh_pool,
-            text_mode="plot",
-        )
-        rec_movies, probes_movies = None, None
+    emb_movies, rec_movies, probes_movies = compute_or_load_dual_embeddings(
+        filtered_df,
+        cfg.data_dir / "embeddings_movies.npy",
+        settings=cfg,
+        force=refresh_pool,
+    )
     ranked = _score_candidates(
         filtered_df,
         emb_movies,
@@ -774,22 +897,12 @@ def discover_and_score_series(
     ]
     filtered_df = cand_df.loc[keep_mask].reset_index(drop=True)
 
-    if mode == "datadriven":
-        emb_tv, rec_tv, probes_tv = compute_or_load_dual_embeddings(
-            filtered_df,
-            cfg.data_dir / "embeddings_tv.npy",
-            settings=cfg,
-            force=refresh_pool,
-        )
-    else:
-        emb_tv = compute_or_load_embeddings(
-            filtered_df,
-            cfg.data_dir / "embeddings_tv.npy",
-            settings=cfg,
-            force=refresh_pool,
-            text_mode="plot",
-        )
-        rec_tv, probes_tv = None, None
+    emb_tv, rec_tv, probes_tv = compute_or_load_dual_embeddings(
+        filtered_df,
+        cfg.data_dir / "embeddings_tv.npy",
+        settings=cfg,
+        force=refresh_pool,
+    )
     ranked = _score_candidates(
         filtered_df,
         emb_tv,
@@ -804,6 +917,12 @@ def discover_and_score_series(
     ranked["tv_percentile"] = np.round(
         ranked["composite_score"].rank(pct=True, method="average") * 100.0, 1
     )
+    if len(ranked) >= 10:
+        qs = np.quantile(ranked["composite_score"].to_numpy(dtype=float), np.linspace(0.0, 1.0, 101))
+        (rec_dir / "tv_score_ref.json").write_text(
+            json.dumps({"quantiles": [round(float(x), 5) for x in qs], "n": int(len(ranked))}),
+            encoding="utf-8",
+        )
     export_cols = [
         "tmdb_title",
         "release_year",
@@ -1002,22 +1121,12 @@ def discover_and_score_hidden_gems(
     ]
     filtered_df = cand_df.loc[keep_mask].reset_index(drop=True)
 
-    if mode == "datadriven":
-        emb_gems, rec_gems, probes_gems = compute_or_load_dual_embeddings(
-            filtered_df,
-            cfg.data_dir / emb_name,
-            settings=cfg,
-            force=refresh_pool,
-        )
-    else:
-        emb_gems = compute_or_load_embeddings(
-            filtered_df,
-            cfg.data_dir / emb_name,
-            settings=cfg,
-            force=refresh_pool,
-            text_mode="plot",
-        )
-        rec_gems, probes_gems = None, None
+    emb_gems, rec_gems, probes_gems = compute_or_load_dual_embeddings(
+        filtered_df,
+        cfg.data_dir / emb_name,
+        settings=cfg,
+        force=refresh_pool,
+    )
     ranked = _score_candidates(
         filtered_df,
         emb_gems,

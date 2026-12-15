@@ -173,6 +173,7 @@ def load_movielens_lookup(settings: Settings | None = None) -> dict[str, Any] | 
     lookup = {
         "factors": factors,
         "norm_factors": norm_factors,
+        "tmdb_ids": data["tmdb_ids"].astype(np.int64),
         "by_tmdb": by_tmdb,
         "by_imdb": by_imdb,
         "ml_mean": data["ml_mean"].astype(np.float32),
@@ -182,6 +183,79 @@ def load_movielens_lookup(settings: Settings | None = None) -> dict[str, Any] | 
     _CF_CACHE.clear()
     _CF_CACHE[key] = lookup
     return lookup
+
+
+def retrieve_cf_candidate_tmdb_ids(
+    ratings_df: pd.DataFrame,
+    excluded_tmdb_ids: set[int],
+    top_n: int = 200,
+    min_ml_votes: int = 40,
+    settings: Settings | None = None,
+) -> list[int]:
+    """Retrieve unseen TMDB movie IDs via MovieLens 32M collaborative-filtering taste projection.
+
+    This recall channel bypasses TMDB's vote_average >= 7.1 gate, surfacing polarizing, cult,
+    and international films loved by users with matching rating patterns.
+    """
+    lookup = load_movielens_lookup(settings)
+    if lookup is None or ratings_df.empty or "tmdb_id" not in ratings_df.columns:
+        return []
+
+    norm_factors = lookup["norm_factors"]
+    by_tmdb = lookup["by_tmdb"]
+    by_imdb = lookup["by_imdb"]
+    ml_count = lookup["ml_count"]
+    ml_bias = lookup["ml_bias"]
+    tmdb_ids = lookup["tmdb_ids"]
+
+    matched_idx: list[int] = []
+    matched_y: list[float] = []
+    for _, row in ratings_df.iterrows():
+        if str(row.get("media_type") or "movie") != "movie":
+            continue
+        rating = row.get("Rating")
+        if pd.isna(rating):
+            continue
+        pos: int | None = None
+        tid = row.get("tmdb_id")
+        if pd.notna(tid):
+            pos = by_tmdb.get(int(tid))
+        if pos is None:
+            iid = str(row.get("imdb_id") or "").strip()
+            if iid:
+                pos = by_imdb.get(iid)
+        if pos is not None:
+            matched_idx.append(pos)
+            # Give liked favorites extra pull in the CF taste vector
+            boost = 0.35 if bool(row.get("is_liked", False)) else 0.0
+            matched_y.append(float(rating) + boost)
+
+    if len(matched_idx) < 10:
+        return []
+
+    y_arr = np.asarray(matched_y, dtype=np.float64)
+    y_centered = y_arr - float(np.mean(y_arr))
+    X_u = norm_factors[matched_idx].astype(np.float64)
+    # Closed-form Ridge user profile on L2-normalized CF factors
+    dim = X_u.shape[1]
+    user_vec = np.linalg.solve(X_u.T @ X_u + 12.0 * np.eye(dim), X_u.T @ y_centered)
+    scores = (norm_factors @ user_vec.astype(np.float32)) + 0.15 * ml_bias
+
+    eligible = (tmdb_ids > 0) & (ml_count >= int(min_ml_votes))
+    order = np.argsort(-scores)
+    out: list[int] = []
+    seen: set[int] = set(excluded_tmdb_ids)
+    for pos in order:
+        if not eligible[pos]:
+            continue
+        tid = int(tmdb_ids[pos])
+        if tid in seen:
+            continue
+        seen.add(tid)
+        out.append(tid)
+        if len(out) >= top_n:
+            break
+    return out
 
 
 def attach_cf_features_to_df(

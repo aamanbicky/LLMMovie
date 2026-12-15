@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 import zipfile
 from datetime import date, datetime, timezone
 from io import BytesIO
@@ -11,9 +13,18 @@ from typing import Any
 
 import pandas as pd
 
-from src.config import Settings, get_settings
+from src.config import Settings, get_mode_paths, get_settings
 from src.enrich_tmdb import TMDBClient, hydrate_tmdb_details
 from src.ingest import normalize_title
+
+_DATA_LOCK = threading.RLock()
+
+
+def _write_csv_atomic(df: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    df.to_csv(tmp, index=False)
+    os.replace(tmp, path)
 
 
 def add_user_rating(
@@ -55,39 +66,46 @@ def add_user_rating(
             }
         ]
     )
-    if user_ratings_path.exists():
-        existing = pd.read_csv(user_ratings_path, encoding="utf-8-sig")
-        combined = pd.concat([existing, new_row], ignore_index=True)
-        combined = combined.drop_duplicates(subset=["Letterboxd URI"], keep="last")
-    else:
-        combined = new_row
-    combined.to_csv(user_ratings_path, index=False)
-
-    if liked:
-        user_likes_path = cfg.data_dir / "user_likes.csv"
-        like_row = pd.DataFrame(
-            [
-                {
-                    "Date": today_str,
-                    "Name": name,
-                    "Year": int(year) if year is not None else pd.NA,
-                    "Letterboxd URI": uri,
-                }
-            ]
-        )
-        if user_likes_path.exists():
-            ex_likes = pd.read_csv(user_likes_path, encoding="utf-8-sig")
-            comb_likes = pd.concat([ex_likes, like_row], ignore_index=True)
-            comb_likes = comb_likes.drop_duplicates(subset=["Letterboxd URI"], keep="last")
+    with _DATA_LOCK:
+        if user_ratings_path.exists():
+            existing = pd.read_csv(user_ratings_path, encoding="utf-8-sig")
+            combined = pd.concat([existing, new_row], ignore_index=True)
+            combined = combined.drop_duplicates(subset=["Letterboxd URI"], keep="last")
         else:
-            comb_likes = like_row
-        comb_likes.to_csv(user_likes_path, index=False)
+            combined = new_row
+        _write_csv_atomic(combined, user_ratings_path)
 
-    # Remove from user watchlist if rated
-    if tmdb_id is not None:
-        remove_from_watchlist(media_type=media_type, tmdb_id=int(tmdb_id), settings=cfg)
-    else:
-        _remove_from_watchlist_by_uri(uri, settings=cfg)
+        user_likes_path = cfg.data_dir / "user_likes.csv"
+        if liked:
+            like_row = pd.DataFrame(
+                [
+                    {
+                        "Date": today_str,
+                        "Name": name,
+                        "Year": int(year) if year is not None else pd.NA,
+                        "Letterboxd URI": uri,
+                    }
+                ]
+            )
+            if user_likes_path.exists():
+                ex_likes = pd.read_csv(user_likes_path, encoding="utf-8-sig")
+                comb_likes = pd.concat([ex_likes, like_row], ignore_index=True)
+                comb_likes = comb_likes.drop_duplicates(subset=["Letterboxd URI"], keep="last")
+            else:
+                comb_likes = like_row
+            _write_csv_atomic(comb_likes, user_likes_path)
+        elif user_likes_path.exists():
+            # Respect explicit un-liking when updating an existing rating
+            ex_likes = pd.read_csv(user_likes_path, encoding="utf-8-sig")
+            filtered_likes = ex_likes[ex_likes["Letterboxd URI"].astype(str) != str(uri)]
+            if len(filtered_likes) != len(ex_likes):
+                _write_csv_atomic(filtered_likes, user_likes_path)
+
+        # Remove from user watchlist if rated
+        if tmdb_id is not None:
+            remove_from_watchlist(media_type=media_type, tmdb_id=int(tmdb_id), settings=cfg)
+        else:
+            _remove_from_watchlist_by_uri(uri, settings=cfg)
 
     # Pre-hydrate TMDB cache so enrich skips searching and matches 100%
     if tmdb_id is not None and cfg.tmdb_api_key:
@@ -101,8 +119,9 @@ def add_user_rating(
             match_confidence=100.0,
             match_method="user_direct_tmdb",
         )
-        with cache_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(hydrated, ensure_ascii=False) + "\n")
+        with _DATA_LOCK:
+            with cache_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(hydrated, ensure_ascii=False) + "\n")
 
     return {
         "Date": today_str,
@@ -120,19 +139,20 @@ def remove_user_rating(letterboxd_uri: str, settings: Settings | None = None) ->
     """Remove a user-added rating (for Undo)."""
     cfg = settings or get_settings()
     path = cfg.data_dir / "user_ratings.csv"
-    if not path.exists():
-        return False
-    df = pd.read_csv(path, encoding="utf-8-sig")
-    before = len(df)
-    df = df[df["Letterboxd URI"].astype(str) != str(letterboxd_uri)]
-    df.to_csv(path, index=False)
+    with _DATA_LOCK:
+        if not path.exists():
+            return False
+        df = pd.read_csv(path, encoding="utf-8-sig")
+        before = len(df)
+        df = df[df["Letterboxd URI"].astype(str) != str(letterboxd_uri)]
+        _write_csv_atomic(df, path)
 
-    likes_path = cfg.data_dir / "user_likes.csv"
-    if likes_path.exists():
-        lf = pd.read_csv(likes_path, encoding="utf-8-sig")
-        lf = lf[lf["Letterboxd URI"].astype(str) != str(letterboxd_uri)]
-        lf.to_csv(likes_path, index=False)
-    return len(df) < before
+        likes_path = cfg.data_dir / "user_likes.csv"
+        if likes_path.exists():
+            lf = pd.read_csv(likes_path, encoding="utf-8-sig")
+            lf = lf[lf["Letterboxd URI"].astype(str) != str(letterboxd_uri)]
+            _write_csv_atomic(lf, likes_path)
+        return len(df) < before
 
 
 def get_user_rated_keys(settings: Settings | None = None) -> tuple[set[str], set[str]]:
@@ -177,33 +197,34 @@ def add_to_watchlist(
             }
         ]
     )
-    if wl_path.exists():
-        existing = pd.read_csv(wl_path, encoding="utf-8-sig")
-        combined = pd.concat([existing, new_row], ignore_index=True)
-        combined = combined.drop_duplicates(subset=["Letterboxd URI"], keep="last")
-    else:
-        combined = new_row
-    combined.to_csv(wl_path, index=False)
+    with _DATA_LOCK:
+        if wl_path.exists():
+            existing = pd.read_csv(wl_path, encoding="utf-8-sig")
+            combined = pd.concat([existing, new_row], ignore_index=True)
+            combined = combined.drop_duplicates(subset=["Letterboxd URI"], keep="last")
+        else:
+            combined = new_row
+        _write_csv_atomic(combined, wl_path)
 
-    snap_rec = {
-        "Name": name,
-        "Year": year,
-        "tmdb_id": int(tmdb_id),
-        "media_type": str(media_type),
-        "Letterboxd URI": uri,
-        "source": "app",
-        "pred_rating": (snapshot or {}).get("pred_rating"),
-        "p_elite": (snapshot or {}).get("p_elite"),
-        "composite_score": (snapshot or {}).get("composite_score"),
-        "vote_average": (snapshot or {}).get("vote_average"),
-        "genres": (snapshot or {}).get("genres") or [],
-        "directors": (snapshot or {}).get("directors") or [],
-        "original_language": (snapshot or {}).get("original_language") or "",
-        "top_drivers": (snapshot or {}).get("top_drivers") or "+Added in App",
-    }
-    snap_path = cfg.data_dir / "user_watchlist_snapshot.jsonl"
-    with snap_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(snap_rec, ensure_ascii=False) + "\n")
+        snap_rec = {
+            "Name": name,
+            "Year": year,
+            "tmdb_id": int(tmdb_id),
+            "media_type": str(media_type),
+            "Letterboxd URI": uri,
+            "source": "app",
+            "pred_rating": (snapshot or {}).get("pred_rating"),
+            "p_elite": (snapshot or {}).get("p_elite"),
+            "composite_score": (snapshot or {}).get("composite_score"),
+            "vote_average": (snapshot or {}).get("vote_average"),
+            "genres": (snapshot or {}).get("genres") or [],
+            "directors": (snapshot or {}).get("directors") or [],
+            "original_language": (snapshot or {}).get("original_language") or "",
+            "top_drivers": (snapshot or {}).get("top_drivers") or "+Added in App",
+        }
+        snap_path = cfg.data_dir / "user_watchlist_snapshot.jsonl"
+        with snap_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(snap_rec, ensure_ascii=False) + "\n")
 
     # Pre-cache TMDB metadata if available
     if cfg.tmdb_api_key:
@@ -218,8 +239,9 @@ def add_to_watchlist(
                 match_confidence=100.0,
                 match_method="user_watchlist_tmdb",
             )
-            with cache_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(hydrated, ensure_ascii=False) + "\n")
+            with _DATA_LOCK:
+                with cache_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(hydrated, ensure_ascii=False) + "\n")
         except Exception:
             pass
 
@@ -229,13 +251,14 @@ def add_to_watchlist(
 def _remove_from_watchlist_by_uri(uri: str, settings: Settings | None = None) -> bool:
     cfg = settings or get_settings()
     wl_path = cfg.data_dir / "user_watchlist.csv"
-    if not wl_path.exists():
-        return False
-    df = pd.read_csv(wl_path, encoding="utf-8-sig")
-    before = len(df)
-    df = df[df["Letterboxd URI"].astype(str) != str(uri)]
-    df.to_csv(wl_path, index=False)
-    return len(df) < before
+    with _DATA_LOCK:
+        if not wl_path.exists():
+            return False
+        df = pd.read_csv(wl_path, encoding="utf-8-sig")
+        before = len(df)
+        df = df[df["Letterboxd URI"].astype(str) != str(uri)]
+        _write_csv_atomic(df, wl_path)
+        return len(df) < before
 
 
 def remove_from_watchlist(
@@ -298,29 +321,47 @@ def export_user_watchlist_csv(settings: Settings | None = None) -> str:
     return pd.DataFrame(rows, columns=["Title", "Year", "tmdbID"]).to_csv(index=False)
 
 
-def count_pending_changes(settings: Settings | None = None) -> int:
+def count_pending_changes(
+    settings: Settings | None = None,
+    mode: str | None = None,
+) -> int:
     """Count ratings, watchlist additions, and dismissals recorded since last train."""
     cfg = settings or get_settings()
-    meta_path = cfg.models_dir / "metadata.json"
+    candidate_metas: list[Path] = []
+    if mode in {"standard", "datadriven"}:
+        candidate_metas.append(Path(get_mode_paths(cfg, mode)["metadata"]))
+    else:
+        candidate_metas.extend(
+            [
+                cfg.models_dir / "metadata.json",
+                cfg.models_dir / "metadata_datadriven.json",
+            ]
+        )
+
     trained_at: str | None = None
-    if meta_path.exists():
+    for meta_path in candidate_metas:
+        if not meta_path.exists():
+            continue
         try:
-            trained_at = json.loads(meta_path.read_text(encoding="utf-8")).get("trained_at")
+            ts = json.loads(meta_path.read_text(encoding="utf-8")).get("trained_at")
+            if ts and (trained_at is None or str(ts) > trained_at):
+                trained_at = str(ts)
         except Exception:
-            trained_at = None
+            continue
 
     count = 0
-    for fname in ("user_ratings.csv", "user_watchlist.csv", "feedback.csv"):
-        p = cfg.data_dir / fname
-        if not p.exists():
-            continue
-        df = pd.read_csv(p)
-        if df.empty:
-            continue
-        if trained_at and "ts" in df.columns:
-            count += int((df["ts"].fillna("") > trained_at).sum())
-        elif not trained_at:
-            count += len(df)
+    with _DATA_LOCK:
+        for fname in ("user_ratings.csv", "user_watchlist.csv", "feedback.csv"):
+            p = cfg.data_dir / fname
+            if not p.exists():
+                continue
+            df = pd.read_csv(p)
+            if df.empty:
+                continue
+            if trained_at and "ts" in df.columns:
+                count += int((df["ts"].fillna("") > trained_at).sum())
+            elif not trained_at:
+                count += len(df)
     return count
 
 

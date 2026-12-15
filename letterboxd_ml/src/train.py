@@ -37,7 +37,7 @@ from src.config import Settings, get_mode_paths, get_settings
 from src.features import (
     build_feature_matrix_df,
     compute_or_load_dual_embeddings,
-    compute_or_load_embeddings,
+    get_probes_path,
     get_transformed_feature_names,
     make_preprocessor,
 )
@@ -240,6 +240,43 @@ def compute_classification_metrics(y_true: np.ndarray, y_prob: np.ndarray) -> di
     }
 
 
+def _augment_missing_external(
+    X_tr: pd.DataFrame,
+    y_tr: np.ndarray,
+    sample_weight: np.ndarray | None = None,
+    frac: float = 0.15,
+    seed: int = 42,
+) -> tuple[pd.DataFrame, np.ndarray, np.ndarray | None]:
+    """Append a small fraction of training rows with OMDb/Wikipedia masked so the model
+    generalizes cleanly onto newly discovered TMDB candidates lacking external critic scores."""
+    n = len(X_tr)
+    k = int(round(n * frac))
+    if k < 8:
+        return X_tr, y_tr, sample_weight
+    rng = np.random.default_rng(seed)
+    idx = rng.choice(n, size=k, replace=False)
+    X_mask = X_tr.iloc[idx].copy()
+    for col in ("rt_tomatometer", "metacritic_score"):
+        if col in X_mask.columns:
+            X_mask[col] = np.nan
+    for col in ("rt_missing", "mc_missing", "reception_missing"):
+        if col in X_mask.columns:
+            X_mask[col] = 1.0
+    for col in ("oscar_wins", "oscar_noms", "log_award_wins", "log_award_noms", "rt_vs_mc_gap"):
+        if col in X_mask.columns:
+            X_mask[col] = 0.0
+    emb_cols = [c for c in X_mask.columns if c.startswith("emb_")]
+    rec_cols = [c for c in X_mask.columns if c.startswith("rec_emb_")]
+    if len(emb_cols) == len(rec_cols) and emb_cols:
+        X_mask[rec_cols] = X_mask[emb_cols].to_numpy()
+
+    X_aug = pd.concat([X_tr, X_mask], ignore_index=True)
+    y_aug = np.concatenate([y_tr, y_tr[idx]])
+    base_w = np.ones(n, dtype=np.float64) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
+    w_aug = np.concatenate([base_w, base_w[idx] * 0.35])
+    return X_aug, y_aug, w_aug
+
+
 def _cv_oof_predict(
     estimator: Any,
     X: pd.DataFrame,
@@ -248,9 +285,11 @@ def _cv_oof_predict(
     is_clf: bool = False,
 ) -> np.ndarray:
     oof = np.zeros(len(y), dtype=np.float64)
-    for train_idx, val_idx in splits:
-        est = clone(estimator)
-        est.fit(X.iloc[train_idx], y[train_idx])
+    for fold_i, (train_idx, val_idx) in enumerate(splits):
+        X_tr, y_tr, w_tr = _augment_missing_external(
+            X.iloc[train_idx], y[train_idx], frac=0.15, seed=42 + fold_i
+        )
+        est = _fit_with_weight(estimator, X_tr, y_tr, w_tr)
         if is_clf:
             oof[val_idx] = est.predict_proba(X.iloc[val_idx])[:, 1]
         else:
@@ -267,13 +306,18 @@ def _temporal_eval(
 ) -> tuple[dict[str, float], np.ndarray]:
     train_idx = np.where(~is_live)[0]
     test_idx = np.where(is_live)[0]
-    est = clone(estimator)
-    est.fit(X.iloc[train_idx], y[train_idx])
+    X_tr, y_tr, w_tr = _augment_missing_external(X.iloc[train_idx], y[train_idx], frac=0.15, seed=99)
+    est = _fit_with_weight(estimator, X_tr, y_tr, w_tr)
     if is_clf:
         preds = est.predict_proba(X.iloc[test_idx])[:, 1]
         return compute_classification_metrics(y[test_idx], preds), preds
     preds = est.predict(X.iloc[test_idx])
     metrics = compute_regression_metrics(y[test_idx], preds)
+    # Bias-adjusted holdout RMSE isolates ranking/fit error from the backfill-to-live mean shift
+    mean_shift = float(np.mean(preds) - np.mean(y[test_idx]))
+    rmse_adj = float(root_mean_squared_error(y[test_idx], preds - mean_shift))
+    metrics["mean_shift"] = round(mean_shift, 5)
+    metrics["rmse_bias_adjusted"] = round(rmse_adj, 5)
     return metrics, preds
 
 
@@ -283,12 +327,13 @@ def _make_reg_pipeline(
     pca_dim: int = 0,
     random_seed: int = 42,
     include_probes: bool = False,
-    include_taste_vectors: bool = False,
+    include_taste_vectors: bool = True,
     include_taste_knn: bool = True,
     knn_k: int = 20,
+    cf_alpha: float = 15.0,
 ) -> Pipeline:
     rec_dim = max(8, min(16, pca_dim)) if include_taste_vectors and pca_dim > 0 else 0
-    return Pipeline(
+    return SampleWeightPipeline(
         [
             (
                 "prep",
@@ -301,6 +346,7 @@ def _make_reg_pipeline(
                     include_taste_vectors=include_taste_vectors,
                     include_taste_knn=include_taste_knn,
                     knn_k=knn_k,
+                    cf_alpha=cf_alpha,
                 ),
             ),
             ("model", regressor),
@@ -408,30 +454,23 @@ def run_train(settings: Settings | None = None, mode: str = "standard") -> dict[
     cfg.ensure_dirs()
     paths = get_mode_paths(cfg, mode)
     Path(paths["rec_dir"]).mkdir(parents=True, exist_ok=True)
-    include_probes = False
-    include_taste_vectors = mode == "datadriven"
-    include_taste_knn = mode == "standard"
+    # Unified architecture: combine leak-free TasteKNN + OOF TasteVectors + Reception + CF.
+    # Include the 8 aesthetic probes when explicitly customized by the user in Standard mode.
+    include_probes = (mode == "standard") and get_probes_path(cfg).exists()
+    include_taste_vectors = True
+    include_taste_knn = True
 
     ratings_df = pd.read_parquet(cfg.data_dir / "tmdb_enriched.parquet")
-    if include_taste_vectors:
-        emb_ratings, rec_ratings, probe_ratings = compute_or_load_dual_embeddings(
-            ratings_df, cfg.data_dir / "embeddings_ratings.npy", settings=cfg
-        )
-        X_full = build_feature_matrix_df(
-            ratings_df,
-            emb_ratings,
-            reception_embeddings=rec_ratings,
-            probe_scores=probe_ratings,
-            settings=cfg,
-        )
-    else:
-        emb_ratings = compute_or_load_embeddings(
-            ratings_df,
-            cfg.data_dir / "embeddings_ratings.npy",
-            settings=cfg,
-            text_mode="plot",
-        )
-        X_full = build_feature_matrix_df(ratings_df, emb_ratings, settings=cfg)
+    emb_ratings, rec_ratings, probe_ratings = compute_or_load_dual_embeddings(
+        ratings_df, cfg.data_dir / "embeddings_ratings.npy", settings=cfg
+    )
+    X_full = build_feature_matrix_df(
+        ratings_df,
+        emb_ratings,
+        reception_embeddings=rec_ratings,
+        probe_scores=probe_ratings,
+        settings=cfg,
+    )
 
     y_reg = ratings_df["Rating"].to_numpy(dtype=np.float64)
     y_clf = ratings_df["is_elite"].to_numpy(dtype=int)
@@ -612,54 +651,57 @@ def run_train(settings: Settings | None = None, mode: str = "standard") -> dict[
     )
     reg_candidates[best_en[0]] = (best_en[1], best_en[3], hold_r3_preds)
 
-    # Model R4: LGBMRegressor grid
+    # Model R4: LGBMRegressor grid (includes Huber objective for left-skewed star ratings)
     best_lgb_score = float("inf")
     best_lgb: tuple[str, Any, dict[str, Any], np.ndarray] | None = None
-    lgb_pca = 24 if include_taste_vectors else 0
-    for max_depth in [3, 4]:
-        for num_leaves in [7, 12]:
-            for min_child in [20, 35]:
-                for reg_lam in [5.0, 20.0]:
-                    lgbm = LGBMRegressor(
-                        max_depth=max_depth,
-                        num_leaves=num_leaves,
-                        min_child_samples=min_child,
-                        learning_rate=0.03,
-                        n_estimators=250,
-                        subsample=0.8,
-                        subsample_freq=1,
-                        colsample_bytree=0.5,
-                        reg_alpha=1.0,
-                        reg_lambda=reg_lam,
-                        random_state=cfg.random_seed,
-                        verbose=-1,
-                    )
-                    pipe = _make_reg_pipeline(
-                        lgbm,
-                        emb_dim,
-                        pca_dim=lgb_pca,
-                        random_seed=cfg.random_seed,
-                        include_probes=include_probes,
-                        include_taste_vectors=include_taste_vectors,
-                        include_taste_knn=include_taste_knn,
-                        knn_k=20,
-                    )
-                    oof = _cv_oof_predict(pipe, X_pre, y_reg_pre, splits_pre)
-                    rmse = float(root_mean_squared_error(y_reg_pre, oof))
-                    if rmse < best_lgb_score:
-                        best_lgb_score = rmse
-                        best_lgb = (
-                            "R4_LightGBM",
-                            pipe,
-                            {
-                                "pca_dim": lgb_pca,
-                                "max_depth": max_depth,
-                                "num_leaves": num_leaves,
-                                "min_child_samples": min_child,
-                                "reg_lambda": reg_lam,
-                            },
-                            oof,
+    lgb_pca = 16 if include_taste_vectors else 0
+    for objective in ["regression", "huber"]:
+        for max_depth in [3, 4]:
+            for num_leaves in [7, 12]:
+                for min_child in [20, 35]:
+                    for reg_lam in [5.0, 20.0]:
+                        lgbm = LGBMRegressor(
+                            objective=objective,
+                            max_depth=max_depth,
+                            num_leaves=num_leaves,
+                            min_child_samples=min_child,
+                            learning_rate=0.03,
+                            n_estimators=250,
+                            subsample=0.8,
+                            subsample_freq=1,
+                            colsample_bytree=0.5,
+                            reg_alpha=1.0,
+                            reg_lambda=reg_lam,
+                            random_state=cfg.random_seed,
+                            verbose=-1,
                         )
+                        pipe = _make_reg_pipeline(
+                            lgbm,
+                            emb_dim,
+                            pca_dim=lgb_pca,
+                            random_seed=cfg.random_seed,
+                            include_probes=include_probes,
+                            include_taste_vectors=include_taste_vectors,
+                            include_taste_knn=include_taste_knn,
+                            knn_k=20,
+                        )
+                        oof = _cv_oof_predict(pipe, X_pre, y_reg_pre, splits_pre)
+                        rmse = float(root_mean_squared_error(y_reg_pre, oof))
+                        if rmse < best_lgb_score:
+                            best_lgb_score = rmse
+                            best_lgb = (
+                                "R4_LightGBM",
+                                pipe,
+                                {
+                                    "objective": objective,
+                                    "pca_dim": lgb_pca,
+                                    "max_depth": max_depth,
+                                    "num_leaves": num_leaves,
+                                    "min_child_samples": min_child,
+                                    "reg_lambda": reg_lam,
+                                },
+                                oof,
+                            )
     assert best_lgb is not None
     hold_r4, hold_r4_preds = _temporal_eval(best_lgb[1], X_full, y_reg, is_live)
     reg_results.append(
@@ -716,9 +758,12 @@ def run_train(settings: Settings | None = None, mode: str = "standard") -> dict[
     )
     winner_reg_name = winner_reg_entry["name"]
     winner_reg_pipe, winner_reg_oof, winner_reg_hold_preds = reg_candidates[winner_reg_name]
-    recency_weight_live = 2.0
+    recency_weight_live = 1.5
     sample_weights_full = np.where(is_live, recency_weight_live, 1.0)
-    winner_reg_fitted = _fit_with_weight(winner_reg_pipe, X_full, y_reg, sample_weights_full)
+    X_full_aug, y_reg_aug, sw_reg_aug = _augment_missing_external(
+        X_full, y_reg, sample_weight=sample_weights_full, frac=0.15, seed=cfg.random_seed
+    )
+    winner_reg_fitted = _fit_with_weight(winner_reg_pipe, X_full_aug, y_reg_aug, sw_reg_aug)
     joblib.dump(winner_reg_fitted, paths["reg_model"])
 
     # Elite Classifiers (tuned strictly on pre-2026 CV)
@@ -819,7 +864,10 @@ def run_train(settings: Settings | None = None, mode: str = "standard") -> dict[
     winner_clf_entry = max(clf_results, key=lambda c: c["cv"]["pr_auc"])
     winner_clf_name = winner_clf_entry["name"]
     winner_clf_pipe, winner_clf_oof, winner_clf_hold_preds = clf_candidates[winner_clf_name]
-    winner_clf_fitted = _fit_with_weight(winner_clf_pipe, X_full, y_clf, sample_weights_full)
+    X_clf_aug, y_clf_aug, sw_clf_aug = _augment_missing_external(
+        X_full, y_clf, sample_weight=sample_weights_full, frac=0.15, seed=cfg.random_seed + 7
+    )
+    winner_clf_fitted = _fit_with_weight(winner_clf_pipe, X_clf_aug, y_clf_aug, sw_clf_aug)
     joblib.dump(winner_clf_fitted, paths["clf_model"])
 
     ranking_opt = optimize_ranking_weight(
@@ -845,6 +893,15 @@ def run_train(settings: Settings | None = None, mode: str = "standard") -> dict[
     oof_clf_all[pre_idx] = winner_clf_oof
     oof_clf_all[live_idx] = winner_clf_hold_preds
 
+    # Fixed-reference score statistics so composite scores are directly comparable across batches & pages
+    oof_logit_clf = logit(np.clip(oof_clf_all, 1e-4, 1.0 - 1e-4))
+    score_reference = {
+        "pred_mean": round(float(np.mean(oof_reg_all)), 5),
+        "pred_std": round(max(float(np.std(oof_reg_all)), 0.05), 5),
+        "logit_mean": round(float(np.mean(oof_logit_clf)), 5),
+        "logit_std": round(max(float(np.std(oof_logit_clf)), 0.1), 5),
+    }
+
     oof_df = ratings_df[
         ["Name", "Year", "Rating", "is_elite", "is_live_2026", "genres", "original_language"]
     ].copy()
@@ -852,16 +909,27 @@ def run_train(settings: Settings | None = None, mode: str = "standard") -> dict[
     oof_df["p_elite_oof"] = oof_clf_all
     oof_df.to_parquet(paths["oof"], index=False)
 
-    if mode == "datadriven":
-        cluster_summary = _summarize_datadriven_clusters(winner_reg_fitted, X_full, ratings_df)
+    # Extract taste polarity & cluster summaries for the unified model
+    cluster_summary = _summarize_datadriven_clusters(winner_reg_fitted, X_full, ratings_df)
+    if cluster_summary:
         Path(paths["clusters"]).write_text(
             json.dumps(cluster_summary, indent=2), encoding="utf-8"
         )
+
+    # Also build plain-English Movie + TV Taste DNA profile for immediate UI use
+    try:
+        from src.taste_dna import build_taste_dna
+
+        build_taste_dna(cfg, mode=mode, force=True)
+    except Exception:
+        pass
 
     n_tv_train = int((ratings_df["media_type"] == "tv").sum()) if "media_type" in ratings_df.columns else 0
     comparison = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "mode": mode,
+        "unified_features": True,
+        "include_probes": include_probes,
         "n_samples": int(len(ratings_df)),
         "n_pre2026": int(len(pre_idx)),
         "n_live_2026": int(len(live_idx)),
@@ -871,6 +939,7 @@ def run_train(settings: Settings | None = None, mode: str = "standard") -> dict[
         "recency_weight_live": recency_weight_live,
         "ranking_optimization": ranking_opt,
         "obscure_backtest": obscure_bt,
+        "score_reference": score_reference,
         "regression_models": reg_results,
         "classification_models": clf_results,
     }
@@ -882,11 +951,14 @@ def run_train(settings: Settings | None = None, mode: str = "standard") -> dict[
             {
                 "trained_at": comparison["generated_at"],
                 "mode": mode,
+                "unified_features": True,
+                "include_probes": include_probes,
                 "n_samples": int(len(ratings_df)),
                 "n_tv_train": n_tv_train,
                 "recency_weight_live": recency_weight_live,
                 "ranking_weight_reg": ranking_opt["ranking_weight_reg"],
                 "ranking_optimization": ranking_opt,
+                "score_reference": score_reference,
                 "winner_regressor": winner_reg_name,
                 "winner_classifier": winner_clf_name,
                 "cv_reg": winner_reg_entry["cv"],

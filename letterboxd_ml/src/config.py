@@ -73,12 +73,27 @@ def get_mode_paths(settings: Settings, mode: str = "standard") -> dict[str, str 
     }
 
 
+def _discover_letterboxd_dir() -> Path:
+    """Locate the newest letterboxd-* export directory beside the project if env var is unset."""
+    parent = PROJECT_ROOT.parent
+    candidates = sorted(
+        (p for p in parent.glob("letterboxd-*") if p.is_dir() and (p / "ratings.csv").exists()),
+        key=lambda p: p.name,
+        reverse=True,
+    )
+    if candidates:
+        return candidates[0]
+    return parent / "letterboxd-aamanbicky-2026-12-13-11-46-utc"
+
+
 def get_settings(env_path: Path | None = None) -> Settings:
     """Load settings from .env and environment variables."""
     load_dotenv(dotenv_path=env_path or (PROJECT_ROOT / ".env"), override=False)
 
-    default_lb_dir = PROJECT_ROOT.parent / "letterboxd-aamanbicky-2026-12-13-11-46-utc"
-    letterboxd_dir = Path(os.getenv("LETTERBOXD_DIR", str(default_lb_dir))).expanduser().resolve()
+    env_lb = os.getenv("LETTERBOXD_DIR", "").strip()
+    letterboxd_dir = (
+        Path(env_lb).expanduser().resolve() if env_lb else _discover_letterboxd_dir().resolve()
+    )
 
     data_dir = PROJECT_ROOT / "data"
     models_dir = PROJECT_ROOT / "models"
@@ -95,4 +110,5 @@ def get_settings(env_path: Path | None = None) -> Settings:
         omdb_api_key=os.getenv("OMDB_API_KEY", "").strip(),
         embedding_model=os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5").strip(),
         random_seed=int(os.getenv("RANDOM_SEED", "42")),
+        temporal_cutoff=os.getenv("TEMPORAL_CUTOFF", "2026-01-01").strip() or "2026-01-01",
     )

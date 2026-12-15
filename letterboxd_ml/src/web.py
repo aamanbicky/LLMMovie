@@ -49,9 +49,11 @@ from src.recommend import (
     build_driver_labels,
     build_exclusion_sets,
     compute_because_you_loved,
+    compute_tv_percentiles,
     is_excluded_title,
     run_recommend,
 )
+from src.taste_dna import build_taste_dna, discover_by_taste_traits
 from src.title_details import (
     enrich_table_rows,
     get_rated_library,
@@ -108,6 +110,7 @@ class FeedbackRequest(BaseModel):
     tmdb_id: int
     media_type: str = Field("movie", pattern="^(movie|tv)$")
     action: str = Field(..., pattern="^(dismiss|undo_dismiss)$")
+    reason: str = Field("not_my_taste", pattern="^(not_my_taste|seen_it|not_tonight)$")
 
 
 class WatchlistAddRequest(BaseModel):
@@ -132,6 +135,15 @@ class DeleteRateRequest(BaseModel):
 class MoodRankRequest(BaseModel):
     mood: str = Field(..., min_length=1, max_length=200)
     items: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class TasteDiscoverRequest(BaseModel):
+    cluster_id: str | None = None
+    traits: list[dict[str, Any]] = Field(default_factory=list)
+    exclude_traits: list[dict[str, Any]] = Field(default_factory=list)
+    media_filter: str = Field("all", pattern="^(all|movie|tv)$")
+    limit: int = Field(24, ge=4, le=60)
+    model_mode: str = Field("standard", pattern="^(standard|datadriven)$")
 
 
 class RetrainManager:
@@ -320,7 +332,7 @@ def create_app(
                     )
 
             if is_readonly and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-                if request.url.path != "/api/mood-rank":
+                if request.url.path not in {"/api/mood-rank", "/api/taste-dna/discover"}:
                     return JSONResponse(
                         status_code=403,
                         content={"detail": "Read-only demo mode: edits, uploads, and retraining are disabled."},
@@ -408,7 +420,7 @@ def create_app(
             "comparison": comp,
             "taste_drivers": drivers,
             "user_ratings": list(reversed(user_ratings)),
-            "pending_changes": count_pending_changes(cfg),
+            "pending_changes": count_pending_changes(cfg, mode=model_mode),
             "counts": {
                 "watchlist": len(wl_rows),
                 "movies": len(mv_acc),
@@ -499,6 +511,7 @@ def create_app(
             tmdb_id=req.tmdb_id,
             media_type=req.media_type,
             action=req.action,
+            reason=req.reason,
             settings=cfg,
         )
         return {"recorded": rec, "pending_changes": count_pending_changes(cfg)}
@@ -592,6 +605,8 @@ def create_app(
         std_comp_path = Path(std_paths["comparison"])
         drivers_path = Path(dd_paths["taste_drivers"])
         clusters_path = Path(dd_paths["clusters"])
+        if not clusters_path.exists():
+            clusters_path = Path(std_paths["clusters"])
         return {
             "ready": _is_datadriven_ready(),
             "comparison": json.loads(comp_path.read_text(encoding="utf-8")) if comp_path.exists() else {},
@@ -815,8 +830,8 @@ def create_app(
                             if imdb_pq.exists()
                             else pd.DataFrame(columns=["imdb_id", "imdb_rating", "imdb_votes"])
                         )
-                        omdb_cache = fetch_omdb_batch(imdb_ids, settings=cfg, max_new_requests=0)
-                        wiki_cache = fetch_wikipedia_reception_batch(imdb_ids, settings=cfg, max_new_requests=0)
+                        omdb_cache = fetch_omdb_batch(imdb_ids, settings=cfg, max_new_requests=10)
+                        wiki_cache = fetch_wikipedia_reception_batch(imdb_ids, settings=cfg, max_new_requests=10)
                         hyd_df = attach_external_features_to_df(hyd_df, imdb_df, omdb_cache, wiki_cache)
 
                     texts = [build_semantic_text(row) for _, row in hyd_df.iterrows()]
@@ -826,18 +841,14 @@ def create_app(
                         ),
                         dtype=np.float32,
                     )
-                    if active_mode == "datadriven":
-                        rec_texts = [build_reception_text(row) for _, row in hyd_df.iterrows()]
-                        rec_emb = np.asarray(
-                            bundle["st"].encode(
-                                rec_texts, batch_size=32, normalize_embeddings=True, show_progress_bar=False
-                            ),
-                            dtype=np.float32,
-                        )
-                        probes = compute_probe_scores(rec_emb, settings=cfg)
-                    else:
-                        rec_emb = None
-                        probes = None
+                    rec_texts = [build_reception_text(row) for _, row in hyd_df.iterrows()]
+                    rec_emb = np.asarray(
+                        bundle["st"].encode(
+                            rec_texts, batch_size=32, normalize_embeddings=True, show_progress_bar=False
+                        ),
+                        dtype=np.float32,
+                    )
+                    probes = compute_probe_scores(rec_emb, settings=cfg)
 
                     try:
                         scored = _score_candidates(
@@ -861,6 +872,8 @@ def create_app(
                                     emb,
                                     std_bundle["reg"],
                                     std_bundle["clf"],
+                                    reception_embeddings=rec_emb,
+                                    probe_scores=probes,
                                     custom_labels=build_driver_labels(cfg, mode="standard"),
                                     settings=cfg,
                                     mode="standard",
@@ -871,8 +884,8 @@ def create_app(
                             raise
 
                     if media_type == "tv" and not scored.empty:
-                        scored["tv_percentile"] = np.round(
-                            scored["composite_score"].rank(pct=True, method="average") * 100.0, 1
+                        scored["tv_percentile"] = compute_tv_percentiles(
+                            scored["composite_score"], cfg, active_mode
                         )
                     if bundle.get("ratings_df") is not None and bundle.get("ratings_emb") is not None:
                         id_to_pos = {int(tid): i for i, tid in enumerate(hyd_df["tmdb_id"].tolist())}
@@ -1057,7 +1070,7 @@ def create_app(
         watchlist_keys: set[tuple[str, int]] = set()
         enr_path = cfg.data_dir / "tmdb_enriched.parquet"
         if enr_path.exists():
-            enr_df = pd.read_parquet(enr_path, columns=[c for c in ["tmdb_id", "media_type"] if c in pd.read_parquet(enr_path).columns])
+            enr_df = pd.read_parquet(enr_path)
             for _, r in enr_df.iterrows():
                 if not pd.isna(r.get("tmdb_id")):
                     mt = str(r.get("media_type") or "movie")
@@ -1300,6 +1313,25 @@ def create_app(
     def api_mood_rank(req: MoodRankRequest) -> dict[str, Any]:
         scores = rank_by_mood(cfg, req.mood, req.items)
         return {"mood": req.mood, "scores": scores}
+
+    @app.get("/api/taste-dna")
+    def api_taste_dna(
+        model_mode: str = Query("standard", pattern="^(standard|datadriven)$"),
+    ) -> dict[str, Any]:
+        payload = build_taste_dna(cfg, mode=model_mode)
+        return {k: v for k, v in payload.items() if not k.startswith("_")}
+
+    @app.post("/api/taste-dna/discover")
+    def api_taste_dna_discover(req: TasteDiscoverRequest) -> dict[str, Any]:
+        return discover_by_taste_traits(
+            cfg,
+            cluster_id=req.cluster_id,
+            traits=req.traits,
+            exclude_traits=req.exclude_traits,
+            media_filter=req.media_filter,
+            limit=req.limit,
+            mode=req.model_mode,
+        )
 
     return app
 

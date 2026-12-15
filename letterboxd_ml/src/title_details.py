@@ -6,6 +6,7 @@ import html
 import json
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,7 @@ from src.features import (
 )
 from src.feedback import hidden_ids
 from src.ingest import normalize_title
-from src.recommend import _humanize_feature, build_driver_labels
+from src.recommend import _humanize_feature, build_driver_labels, compute_ensemble_contributions
 from src.user_data import get_user_rated_keys, get_user_watchlist_items
 
 _CACHE_LOCK = threading.Lock()
@@ -314,11 +315,31 @@ def _build_local_index(cfg: Settings) -> dict[str, Any]:
     wiki_cache = _read_jsonl_map(cfg.data_dir / "wiki_reception_cache.jsonl", lambda r: r.get("imdb_id"))
     rev_by_uri, rev_by_title = _load_letterboxd_reviews(cfg)
 
+    # Pre-index crew -> rated films once per cache refresh for O(1) modal crew history lookup
+    crew_index: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r_item in rated_map.values():
+        film_entry = {
+            "tmdb_id": _safe_int(r_item.get("tmdb_id")),
+            "media_type": str(r_item.get("media_type") or "movie"),
+            "title": str(r_item.get("tmdb_title") or r_item.get("Name") or ""),
+            "year": _safe_int(r_item.get("release_year") or r_item.get("Year")),
+            "rating": _safe_float(r_item.get("Rating")),
+            "is_liked": bool(r_item.get("is_liked", False)),
+        }
+        for col in ("directors", "writers", "cinematographers", "composers", "top_cast"):
+            seen_in_film: set[str] = set()
+            for person in _to_list(r_item.get(col)):
+                norm_p = person.strip().lower()
+                if norm_p and norm_p not in seen_in_film:
+                    seen_in_film.add(norm_p)
+                    crew_index.setdefault((col, norm_p), []).append(film_entry)
+
     idx = {
         "sig": sig,
         "by_key": by_key,
         "rated_map": rated_map,
         "wl_map": wl_map,
+        "crew_index": crew_index,
         "detail_cache": detail_cache,
         "omdb_cache": omdb_cache,
         "wiki_cache": wiki_cache,
@@ -860,23 +881,16 @@ def _explain_single_prediction(
     custom_labels: dict[str, str],
     top_n: int = 5,
 ) -> dict[str, Any]:
-    """Extract positive drivers and negative drags from the linear component of the regressor."""
-    lin_pipe = reg_model.reg_a_ if hasattr(reg_model, "reg_a_") else reg_model
-    if not hasattr(lin_pipe, "named_steps"):
+    """Extract positive drivers and negative drags from the full ensemble (linear + LightGBM TreeSHAP)."""
+    res = compute_ensemble_contributions(reg_model, X_row)
+    if res is None:
         return {"positive": [], "negative": []}
-    prep = lin_pipe.named_steps.get("prep")
-    est = lin_pipe.named_steps.get("model")
-    if prep is None or est is None or not hasattr(est, "coef_"):
-        return {"positive": [], "negative": []}
-
-    X_trans = prep.transform(X_row)
-    coefs = np.asarray(est.coef_, dtype=float).ravel()
-    contribs = (np.asarray(X_trans, dtype=float)[0] * coefs)
-    names = get_transformed_feature_names(prep)
+    names, contribs_mat = res
+    contribs = contribs_mat[0]
 
     grouped: dict[str, float] = {}
     for raw_name, c_val in zip(names, contribs):
-        if raw_name.endswith("_missing"):
+        if raw_name.endswith("_missing") or raw_name == "is_live_calibration":
             continue
         label = _humanize_feature(raw_name, custom_labels=custom_labels)
         grouped[label] = grouped.get(label, 0.0) + float(c_val)
@@ -966,9 +980,10 @@ def _compute_ml_breakdown(
             r_enr_p = cfg.data_dir / "tmdb_enriched.parquet"
             if r_probes_p.exists() and r_enr_p.exists():
                 rp = np.load(r_probes_p)
-                rdf = pd.read_parquet(r_enr_p, columns=["Rating"])
+                rdf = pd.read_parquet(r_enr_p)
                 if len(rp) == len(rdf):
-                    mask = (rdf["Rating"] >= 4.5).to_numpy()
+                    liked_col = rdf["is_liked"].fillna(False).astype(bool).to_numpy() if "is_liked" in rdf.columns else np.zeros(len(rdf), dtype=bool)
+                    mask = (rdf["Rating"] >= cfg.elite_threshold).to_numpy() | liked_col
                     if mask.any():
                         elite_avg = [float(x) for x in rp[mask].mean(axis=0)]
 
@@ -1013,25 +1028,24 @@ def _compute_ml_breakdown(
                     "positive_drivers": explained["positive"],
                     "negative_drags": explained["negative"],
                 }
-                if m_mode == "datadriven":
-                    lin = reg.reg_a_ if hasattr(reg, "reg_a_") else reg
-                    prep = lin.named_steps.get("prep") if hasattr(lin, "named_steps") else None
-                    if prep and "taste_vec" in getattr(prep, "named_transformers_", {}):
-                        tv = prep.named_transformers_["taste_vec"].named_steps["tv"]
-                        emb_c = [c for c in X_df.columns if c.startswith("emb_")]
-                        rec_c = [c for c in X_df.columns if c.startswith("rec_emb_")]
-                        tv_vals = tv.transform(X_df[emb_c + rec_c])[0]
-                        clust_idx = int(np.argmax(tv_vals[2:]))
-                        cl_path = Path(paths["clusters"])
-                        cl_label = f"Cluster {clust_idx + 1}"
-                        if cl_path.exists():
-                            cl_json = json.loads(cl_path.read_text(encoding="utf-8"))
-                            cl_list = cl_json.get("clusters", [])
-                            if clust_idx < len(cl_list):
-                                cl_label = str(cl_list[clust_idx].get("label") or cl_label)
-                        entry["plot_polarity"] = round(float(tv_vals[0]), 4)
-                        entry["rec_polarity"] = round(float(tv_vals[1]), 4)
-                        entry["top_cluster"] = cl_label
+                lin = reg.reg_a_ if hasattr(reg, "reg_a_") else reg
+                prep = lin.named_steps.get("prep") if hasattr(lin, "named_steps") else None
+                if prep and "taste_vec" in getattr(prep, "named_transformers_", {}):
+                    tv = prep.named_transformers_["taste_vec"].named_steps["tv"]
+                    emb_c = [c for c in X_df.columns if c.startswith("emb_")]
+                    rec_c = [c for c in X_df.columns if c.startswith("rec_emb_")]
+                    tv_vals = tv.transform(X_df[emb_c + rec_c])[0]
+                    clust_idx = int(np.argmax(tv_vals[2:]))
+                    cl_path = Path(paths["clusters"])
+                    cl_label = f"Cluster {clust_idx + 1}"
+                    if cl_path.exists():
+                        cl_json = json.loads(cl_path.read_text(encoding="utf-8"))
+                        cl_list = cl_json.get("clusters", [])
+                        if clust_idx < len(cl_list):
+                            cl_label = str(cl_list[clust_idx].get("label") or cl_label)
+                    entry["plot_polarity"] = round(float(tv_vals[0]), 4)
+                    entry["rec_polarity"] = round(float(tv_vals[1]), 4)
+                    entry["top_cluster"] = cl_label
                 models_out[m_mode] = entry
             except Exception:
                 continue
@@ -1044,11 +1058,11 @@ def _compute_crew_history(
     merged_record: dict[str, Any],
     exclude_tmdb_id: int | None,
 ) -> list[dict[str, Any]]:
-    """Find user's rated history for directors, writers, cinematographers, composers, and cast."""
-    enr_path = cfg.data_dir / "tmdb_enriched.parquet"
-    if not enr_path.exists():
+    """Find user's rated history for directors, writers, cinematographers, composers, and cast (O(1) indexed)."""
+    idx = _build_local_index(cfg)
+    crew_index: dict[tuple[str, str], list[dict[str, Any]]] = idx.get("crew_index", {})
+    if not crew_index:
         return []
-    df = pd.read_parquet(enr_path)
     role_specs = [
         ("Director", "directors"),
         ("Writer", "writers"),
@@ -1070,24 +1084,11 @@ def _compute_crew_history(
 
     out: list[dict[str, Any]] = []
     for label, col, person in targets:
-        if col not in df.columns:
-            continue
-        norm_p = person.lower()
-        films = []
-        for _, r in df.iterrows():
-            rtid = _safe_int(r.get("tmdb_id"))
-            if exclude_tmdb_id is not None and rtid == exclude_tmdb_id:
-                continue
-            people = [x.strip().lower() for x in _to_list(r.get(col))]
-            if norm_p in people:
-                films.append({
-                    "tmdb_id": rtid,
-                    "media_type": str(r.get("media_type") or "movie"),
-                    "title": str(r.get("tmdb_title") or r.get("Name") or ""),
-                    "year": _safe_int(r.get("release_year") or r.get("Year")),
-                    "rating": _safe_float(r.get("Rating")),
-                    "is_liked": bool(r.get("is_liked", False)),
-                })
+        raw_films = crew_index.get((col, person.lower()), [])
+        films = [
+            f for f in raw_films
+            if exclude_tmdb_id is None or f.get("tmdb_id") != exclude_tmdb_id
+        ]
         if films:
             films.sort(key=lambda f: (-(f["rating"] or 0.0), -(f["year"] or 0)))
             ratings_vals = [f["rating"] for f in films if f["rating"] is not None]
@@ -1379,29 +1380,60 @@ def get_title_detail(
     year = _safe_int(merged.get("release_year") or merged.get("Year"))
     imdb_id = str(merged.get("imdb_id") or "").strip()
 
-    # Merge external ratings / reception from caches (and single-title live lookup if missing)
+    # Merge external ratings / reception from caches (fetching missing IMDb/OMDb/Wikipedia in parallel)
     if imdb_id.startswith("tt"):
-        if merged.get("imdb_rating") is None and (
-            (cfg.data_dir / "imdb_ratings.parquet").exists() or cfg.tmdb_api_key
-        ):
-            try:
-                imdb_df = ensure_imdb_ratings(cfg)
-                hit = imdb_df[imdb_df["imdb_id"] == imdb_id]
-                if not hit.empty:
-                    merged["imdb_rating"] = _safe_float(hit.iloc[0]["imdb_rating"])
-                    merged["imdb_votes"] = _safe_int(hit.iloc[0]["imdb_votes"])
-            except Exception:
-                pass
-
+        need_imdb = merged.get("imdb_rating") is None and (
+            (cfg.data_dir / "imdb_ratings.parquet").exists() or bool(cfg.tmdb_api_key)
+        )
         omdb_rec = idx["omdb_cache"].get(imdb_id)
-        if omdb_rec is None and cfg.omdb_api_key:
-            try:
-                omdb_map = fetch_omdb_batch([imdb_id], settings=cfg, max_new_requests=1, max_workers=1)
-                omdb_rec = omdb_map.get(imdb_id)
-                if omdb_rec:
-                    idx["omdb_cache"][imdb_id] = omdb_rec
-            except Exception:
-                omdb_rec = None
+        need_omdb = omdb_rec is None and bool(cfg.omdb_api_key)
+        wiki_rec = idx["wiki_cache"].get(imdb_id)
+        need_wiki = wiki_rec is None and bool(cfg.tmdb_api_key)
+
+        if need_imdb or need_omdb or need_wiki:
+            def _fetch_imdb() -> tuple[float | None, int | None]:
+                try:
+                    imdb_df = ensure_imdb_ratings(cfg)
+                    hit = imdb_df[imdb_df["imdb_id"] == imdb_id]
+                    if not hit.empty:
+                        return _safe_float(hit.iloc[0]["imdb_rating"]), _safe_int(hit.iloc[0]["imdb_votes"])
+                except Exception:
+                    pass
+                return None, None
+
+            def _fetch_omdb() -> dict[str, Any] | None:
+                try:
+                    omdb_map = fetch_omdb_batch([imdb_id], settings=cfg, max_new_requests=1, max_workers=1)
+                    return omdb_map.get(imdb_id)
+                except Exception:
+                    return None
+
+            def _fetch_wiki() -> dict[str, Any] | None:
+                try:
+                    wiki_map = fetch_wikipedia_reception_batch([imdb_id], settings=cfg, max_workers=1, max_new_requests=1)
+                    return wiki_map.get(imdb_id)
+                except Exception:
+                    return None
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                fut_imdb = pool.submit(_fetch_imdb) if need_imdb else None
+                fut_omdb = pool.submit(_fetch_omdb) if need_omdb else None
+                fut_wiki = pool.submit(_fetch_wiki) if need_wiki else None
+
+                if fut_imdb is not None:
+                    ir, iv = fut_imdb.result()
+                    if ir is not None:
+                        merged["imdb_rating"] = ir
+                        merged["imdb_votes"] = iv
+                if fut_omdb is not None:
+                    omdb_rec = fut_omdb.result()
+                    if omdb_rec:
+                        idx["omdb_cache"][imdb_id] = omdb_rec
+                if fut_wiki is not None:
+                    wiki_rec = fut_wiki.result()
+                    if wiki_rec:
+                        idx["wiki_cache"][imdb_id] = wiki_rec
+
         if omdb_rec and omdb_rec.get("status") == "ok":
             for fld in ("rt_tomatometer", "metacritic_score", "awards_text", "oscar_wins", "oscar_noms", "award_wins", "award_noms"):
                 if merged.get(fld) in (None, "", 0) and omdb_rec.get(fld) not in (None, ""):
@@ -1409,15 +1441,6 @@ def get_title_detail(
             if merged.get("imdb_rating") is None and omdb_rec.get("omdb_imdb_rating") is not None:
                 merged["imdb_rating"] = omdb_rec["omdb_imdb_rating"]
 
-        wiki_rec = idx["wiki_cache"].get(imdb_id)
-        if wiki_rec is None and cfg.tmdb_api_key:
-            try:
-                wiki_map = fetch_wikipedia_reception_batch([imdb_id], settings=cfg, max_workers=1, max_new_requests=1)
-                wiki_rec = wiki_map.get(imdb_id)
-                if wiki_rec:
-                    idx["wiki_cache"][imdb_id] = wiki_rec
-            except Exception:
-                wiki_rec = None
         if wiki_rec:
             if not merged.get("reception_text") and wiki_rec.get("reception_text"):
                 merged["reception_text"] = wiki_rec["reception_text"]
@@ -1610,6 +1633,7 @@ def get_rated_library(cfg: Settings) -> dict[str, Any]:
                 dec = f"{(yr // 10) * 10}s"
                 decade_stats.setdefault(dec, []).append(rating)
 
+        poster_path = str(r.get("poster_path") or "")
         items_out.append({
             "tmdb_id": tid,
             "media_type": mt,
@@ -1627,6 +1651,9 @@ def get_rated_library(cfg: Settings) -> dict[str, Any]:
             "original_language": str(r.get("original_language") or ""),
             "genres": genres,
             "directors": dirs,
+            "cinematographers": dops,
+            "composers": comps,
+            "poster_url": f"https://image.tmdb.org/t/p/w185{poster_path}" if poster_path else "",
             "letterboxd_uri": lb if lb.startswith("http") else "",
         })
 

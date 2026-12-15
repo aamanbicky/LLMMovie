@@ -23,15 +23,32 @@ from src.features import get_active_probe_labels, get_transformed_feature_names
 
 
 def _extract_feature_importance(model_obj: Any) -> pd.DataFrame:
-    """Extract signed or magnitude feature importance from the winning regressor."""
-    # Unwrap WeightedBlendRegressor if needed
+    """Extract blended signed feature importance from linear + LightGBM ensemble."""
     if hasattr(model_obj, "reg_a_") and hasattr(model_obj, "reg_b_"):
+        w_a = float(getattr(model_obj, "weight_a", 0.5))
         lin_pipe = model_obj.reg_a_
-        prep = lin_pipe.named_steps["prep"]
-        est = lin_pipe.named_steps["model"]
-        names = get_transformed_feature_names(prep)
-        coefs = np.asarray(est.coef_, dtype=float).ravel()
-        return pd.DataFrame({"feature": names, "importance": coefs})
+        lgb_pipe = model_obj.reg_b_
+        scores: dict[str, float] = {}
+
+        if hasattr(lin_pipe, "named_steps") and hasattr(lin_pipe.named_steps["model"], "coef_"):
+            names_a = get_transformed_feature_names(lin_pipe.named_steps["prep"])
+            coefs_a = np.asarray(lin_pipe.named_steps["model"].coef_, dtype=float).ravel()
+            for n, c in zip(names_a, coefs_a):
+                scores[n] = scores.get(n, 0.0) + w_a * float(c)
+
+        if hasattr(lgb_pipe, "named_steps") and hasattr(lgb_pipe.named_steps["model"], "feature_importances_"):
+            names_b = get_transformed_feature_names(lgb_pipe.named_steps["prep"])
+            imps_b = np.asarray(lgb_pipe.named_steps["model"].feature_importances_, dtype=float).ravel()
+            total_b = float(np.sum(np.abs(imps_b)))
+            if total_b > 1e-8:
+                # Scale normalized LightGBM importance onto linear coefficient scale preserving direction from linear head
+                lin_scale = max((abs(v) for v in scores.values()), default=0.1)
+                for n, imp in zip(names_b, imps_b):
+                    sign = -1.0 if scores.get(n, 0.0) < 0 else 1.0
+                    norm_imp = (float(imp) / total_b) * lin_scale * 3.0
+                    scores[n] = scores.get(n, 0.0) + (1.0 - w_a) * sign * norm_imp
+
+        return pd.DataFrame({"feature": list(scores.keys()), "importance": list(scores.values())})
 
     if hasattr(model_obj, "named_steps"):
         prep = model_obj.named_steps["prep"]
@@ -70,27 +87,56 @@ def _load_friendly_map(cfg: Settings, mode: str) -> dict[str, str]:
             "te_dop": "Cinematographer Affinity",
             "te_comp": "Composer Affinity",
             "te_writ": "Writer Affinity",
+            "te_cast": "Cast Affinity",
             "te_studio": "Studio Affinity",
             "te_kw": "Keyword Affinity",
+            "vote_average_media_norm": "TMDB Score (Media-Normalized)",
+            "imdb_rating_media_norm": "IMDb Score (Media-Normalized)",
+            "runtime_media_norm": "Runtime Fit (Media-Normalized)",
+            "is_live_calibration": "Live Rating Calibration",
+            "reception_missing": "Missing Critic Reception",
             "imdb_missing": "Missing IMDb Score",
             "rt_missing": "Missing RT Score",
             "mc_missing": "Missing Metacritic Score",
         }
     )
-    if mode == "datadriven":
-        clusters_path = get_mode_paths(cfg, "datadriven")["clusters"]
-        if Path(clusters_path).exists():
-            try:
-                cdata = json.loads(Path(clusters_path).read_text(encoding="utf-8"))
-                for cl in cdata.get("clusters", []):
-                    mapping[cl["feature"]] = cl["label"]
-            except Exception:
-                pass
+    clusters_path = Path(get_mode_paths(cfg, mode)["clusters"])
+    if clusters_path.exists():
+        try:
+            cdata = json.loads(clusters_path.read_text(encoding="utf-8"))
+            for cl in cdata.get("clusters", []):
+                mapping[cl["feature"]] = cl["label"]
+        except Exception:
+            pass
     return mapping
 
 
+def _apply_dark_plot_theme() -> None:
+    """Configure Matplotlib/Seaborn for cohesive cinema-editorial dark surfaces."""
+    sns.set_theme(
+        style="darkgrid",
+        context="notebook",
+        rc={
+            "figure.facecolor": "#12151c",
+            "axes.facecolor": "#171b24",
+            "axes.edgecolor": "#2a3140",
+            "axes.labelcolor": "#d5dae3",
+            "text.color": "#e8ecf2",
+            "xtick.color": "#9aa4b5",
+            "ytick.color": "#d5dae3",
+            "grid.color": "#232936",
+            "grid.linestyle": "-",
+            "grid.linewidth": 0.7,
+            "legend.facecolor": "#171b24",
+            "legend.edgecolor": "#2a3140",
+            "savefig.facecolor": "#12151c",
+            "savefig.edgecolor": "#12151c",
+        },
+    )
+
+
 def run_diagnostics(settings: Settings | None = None, mode: str = "standard") -> dict[str, Any]:
-    """Generate 4 diagnostic plots and top-20 over/under-prediction error audit CSV."""
+    """Generate 4 dark-themed diagnostic plots and top-20 over/under-prediction error audit CSV."""
     cfg = settings or get_settings()
     cfg.ensure_dirs()
     paths = get_mode_paths(cfg, mode)
@@ -99,7 +145,7 @@ def run_diagnostics(settings: Settings | None = None, mode: str = "standard") ->
     oof_df = pd.read_parquet(paths["oof"])
     reg_model = joblib.load(paths["reg_model"])
 
-    sns.set_theme(style="whitegrid", context="notebook")
+    _apply_dark_plot_theme()
 
     # 1. Predicted vs Actual
     y_true = oof_df["Rating"].to_numpy(dtype=float)
@@ -113,26 +159,26 @@ def run_diagnostics(settings: Settings | None = None, mode: str = "standard") ->
     ax.scatter(
         backfill["Rating"],
         backfill["pred_rating_oof"],
-        alpha=0.45,
+        alpha=0.5,
         s=28,
-        label="2025 Backfill",
-        color="#3b82f6",
+        label="Backfill",
+        color="#60a5fa",
     )
     ax.scatter(
         live["Rating"],
         live["pred_rating_oof"],
-        alpha=0.75,
-        s=36,
+        alpha=0.85,
+        s=38,
         label="2026 Live",
-        color="#ef4444",
+        color="#f59e0b",
     )
-    ax.plot([0.5, 5.0], [0.5, 5.0], "k--", lw=1.2, label="y = x")
+    ax.plot([0.5, 5.0], [0.5, 5.0], "--", color="#9aa4b5", lw=1.2, label="y = x")
     ax.set_xlim(0.3, 5.2)
     ax.set_ylim(1.5, 5.0)
     ax.set_xlabel("Actual Rating")
     ax.set_ylabel("OOF Predicted Rating")
-    ax.set_title(f"Predicted vs Actual Rating (RMSE={rmse:.3f}, Spearman ρ={rho:.3f})")
-    ax.legend()
+    ax.set_title(f"Predicted vs Actual Rating (RMSE={rmse:.3f}, Spearman ρ={rho:.3f})", pad=10)
+    ax.legend(frameon=True)
     fig.tight_layout()
     fig.savefig(cfg.plots_dir / f"{prefix}01_pred_vs_actual.png", dpi=150)
     plt.close(fig)
@@ -141,11 +187,23 @@ def run_diagnostics(settings: Settings | None = None, mode: str = "standard") ->
     oof_df["residual"] = oof_df["pred_rating_oof"] - oof_df["Rating"]
     fig, ax = plt.subplots(figsize=(8.5, 5.5))
     order = sorted(oof_df["Rating"].unique())
-    sns.boxplot(data=oof_df, x="Rating", y="residual", order=order, ax=ax, color="#60a5fa")
-    ax.axhline(0.0, color="black", linestyle="--", linewidth=1.0)
+    sns.boxplot(
+        data=oof_df,
+        x="Rating",
+        y="residual",
+        order=order,
+        ax=ax,
+        color="#3b82f6",
+        boxprops={"edgecolor": "#93c5fd"},
+        medianprops={"color": "#f59e0b", "linewidth": 1.8},
+        whiskerprops={"color": "#9aa4b5"},
+        capprops={"color": "#9aa4b5"},
+        flierprops={"markerfacecolor": "#9aa4b5", "markeredgecolor": "none", "alpha": 0.5},
+    )
+    ax.axhline(0.0, color="#e8ecf2", linestyle="--", linewidth=1.0, alpha=0.6)
     ax.set_xlabel("True Star Rating")
     ax.set_ylabel("Residual (Predicted - Actual)")
-    ax.set_title("Residuals by True Star Rating")
+    ax.set_title("Residuals by True Star Rating", pad=10)
     fig.tight_layout()
     fig.savefig(cfg.plots_dir / f"{prefix}02_residuals_by_rating.png", dpi=150)
     plt.close(fig)
@@ -158,12 +216,12 @@ def run_diagnostics(settings: Settings | None = None, mode: str = "standard") ->
         strategy="quantile",
     )
     fig, ax = plt.subplots(figsize=(6.5, 6.0))
-    ax.plot(prob_pred, prob_true, marker="o", lw=2, color="#10b981", label="Elite Classifier")
-    ax.plot([0, 1], [0, 1], "k--", lw=1.0, label="Perfect Calibration")
+    ax.plot(prob_pred, prob_true, marker="o", lw=2.2, color="#34d399", label="Elite Classifier")
+    ax.plot([0, 1], [0, 1], "--", color="#9aa4b5", lw=1.0, label="Perfect Calibration")
     ax.set_xlabel("Mean Predicted P(Elite)")
     ax.set_ylabel("Observed Elite Frequency")
-    ax.set_title("Elite Pick Calibration Curve (4.5★+ or Liked)")
-    ax.legend()
+    ax.set_title("Elite Pick Calibration Curve (4.5★+ or Liked)", pad=10)
+    ax.legend(frameon=True)
     fig.tight_layout()
     fig.savefig(cfg.plots_dir / f"{prefix}03_calibration_curve.png", dpi=150)
     plt.close(fig)
@@ -173,7 +231,6 @@ def run_diagnostics(settings: Settings | None = None, mode: str = "standard") ->
     friendly = _load_friendly_map(cfg, mode)
     if not imp_df.empty:
         imp_df["feature"] = imp_df["feature"].map(lambda f: friendly.get(f, f))
-    # Filter out raw PCA components so human-readable drivers shine
     readable_df = imp_df[
         ~imp_df["feature"].str.startswith(("emb_pca_", "rec_pca_"))
     ].copy()
@@ -188,11 +245,11 @@ def run_diagnostics(settings: Settings | None = None, mode: str = "standard") ->
         .sort_values("importance", ascending=True)
     )
     fig, ax = plt.subplots(figsize=(8.5, 8.0))
-    colors = ["#ef4444" if v < 0 else "#2563eb" for v in plot_imp["importance"]]
-    ax.barh(plot_imp["feature"], plot_imp["importance"], color=colors)
-    ax.axvline(0.0, color="black", linewidth=0.8)
-    ax.set_xlabel("Standardized Coefficient / Importance")
-    ax.set_title("Top Positive & Negative Taste Drivers")
+    colors = ["#f87171" if v < 0 else "#f59e0b" for v in plot_imp["importance"]]
+    ax.barh(plot_imp["feature"], plot_imp["importance"], color=colors, edgecolor="none")
+    ax.axvline(0.0, color="#9aa4b5", linewidth=0.9)
+    ax.set_xlabel("Blended Ensemble Weight / Importance")
+    ax.set_title("Top Positive & Negative Taste Drivers", pad=10)
     fig.tight_layout()
     fig.savefig(cfg.plots_dir / f"{prefix}04_feature_importance.png", dpi=150)
     plt.close(fig)
